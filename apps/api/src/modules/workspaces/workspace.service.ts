@@ -32,6 +32,7 @@ export class WorkspaceService {
         userId,
         role: 'owner',
       });
+      memoryStore.schedulePersist();
       return workspace;
     }
 
@@ -96,6 +97,7 @@ export class WorkspaceService {
       if (!ws) throw new NotFoundError('Workspace');
       const updated = { ...ws, ...data, updatedAt: new Date() };
       memoryStore.workspaces.set(workspaceId, updated);
+      memoryStore.schedulePersist();
       return updated;
     }
 
@@ -113,6 +115,7 @@ export class WorkspaceService {
       if (!ws) throw new NotFoundError('Workspace');
       if (ws.ownerId !== userId) throw new ForbiddenError('Only the owner can delete a workspace');
       memoryStore.workspaces.delete(workspaceId);
+      memoryStore.schedulePersist();
       return;
     }
 

@@ -22,6 +22,18 @@ export default function WorkflowEditorPage() {
 
   const setWorkflow = useWorkflowStore((s) => s.setWorkflow);
   const setNodeDefinitions = useWorkflowStore((s) => s.setNodeDefinitions);
+  const selectNode = useWorkflowStore((s) => s.selectNode);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isLibraryOpen) setIsLibraryOpen(false);
+        else selectNode(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLibraryOpen, selectNode]);
 
   useEffect(() => {
     async function loadEditorData() {

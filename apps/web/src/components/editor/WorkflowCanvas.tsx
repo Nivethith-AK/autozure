@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useMemo, useState, useCallback, useEffect } from 'react';
 import {
   ReactFlow,
   Background,
@@ -23,6 +23,8 @@ import {
   ZoomOut,
   Compass,
   RotateCcw,
+  Undo2,
+  Redo2,
 } from 'lucide-react';
 
 function CanvasInner() {
@@ -34,6 +36,31 @@ function CanvasInner() {
   const selectNode = useWorkflowStore((s) => s.selectNode);
   const setNodes = useWorkflowStore((s) => s.setNodes);
   const addNode = useWorkflowStore((s) => s.addNode);
+  const deleteEdge = useWorkflowStore((s) => s.deleteEdge);
+  const undo = useWorkflowStore((s) => s.undo);
+  const redo = useWorkflowStore((s) => s.redo);
+  const canUndo = useWorkflowStore((s) => s.historyPast.length > 0);
+  const canRedo = useWorkflowStore((s) => s.historyFuture.length > 0);
+
+  // Undo / Redo keyboard shortcuts (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))
+      ) {
+        e.preventDefault();
+        redo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undo, redo]);
 
   const [bgVariant, setBgVariant] = useState<BackgroundVariant>(BackgroundVariant.Dots);
   const [showMiniMap, setShowMiniMap] = useState(true);
@@ -141,7 +168,9 @@ function CanvasInner() {
         onDrop={onDrop}
         nodeTypes={nodeTypes}
         onNodeClick={(_event, node) => selectNode(node.id)}
+        onEdgeDoubleClick={(_event, edge) => deleteEdge(edge.id)}
         onPaneClick={() => selectNode(null)}
+        deleteKeyCode={['Backspace', 'Delete']}
         defaultEdgeOptions={{
           type: 'smoothstep',
           animated: true,
@@ -183,6 +212,26 @@ function CanvasInner() {
         >
           <Layers className="h-3.5 w-3.5 text-zinc-300" />
           <span>Auto-Align</span>
+        </button>
+
+        <div className="h-4 w-px bg-zinc-800 mx-1" />
+
+        <button
+          onClick={undo}
+          disabled={!canUndo}
+          className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          title="Undo (Ctrl+Z)"
+        >
+          <Undo2 className="h-4 w-4" />
+        </button>
+
+        <button
+          onClick={redo}
+          disabled={!canRedo}
+          className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          title="Redo (Ctrl+Y)"
+        >
+          <Redo2 className="h-4 w-4" />
         </button>
 
         <div className="h-4 w-px bg-zinc-800 mx-1" />

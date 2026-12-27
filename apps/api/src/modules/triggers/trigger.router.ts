@@ -29,6 +29,13 @@ triggerRouter.post('/:workflowId/schedule', asyncHandler(async (req: AuthRequest
   res.status(201).json(trigger);
 }));
 
+triggerRouter.patch('/:triggerId', asyncHandler(async (req: AuthRequest, res) => {
+  if (!req.user) throw new UnauthorizedError();
+  const workspaceId = req.headers['x-workspace-id'] as string;
+  const trigger = await triggerService.toggleTrigger(req.params.triggerId, req.user.sub, workspaceId, Boolean(req.body?.active));
+  res.json(trigger);
+}));
+
 triggerRouter.delete('/:triggerId', asyncHandler(async (req: AuthRequest, res) => {
   if (!req.user) throw new UnauthorizedError();
   const workspaceId = req.headers['x-workspace-id'] as string;

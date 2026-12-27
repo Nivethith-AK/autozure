@@ -17,9 +17,15 @@ import {
   Download,
   Upload,
   ChevronRight,
+  Clock,
+  Trash2,
+  History,
+  Send,
+  PlusCircle,
 } from 'lucide-react';
 import { useWorkflowStore } from '@/store/workflowStore';
-import { workflowApi } from '@/lib/api';
+import { workflowApi, triggerApi } from '@/lib/api';
+import { WorkflowTrigger } from '@autozure/types';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -55,8 +61,118 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
   const [isWebhookModalOpen, setIsWebhookModalOpen] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
+  const [triggers, setTriggers] = useState<WorkflowTrigger[]>([]);
+  const [isLoadingTriggers, setIsLoadingTriggers] = useState(false);
+  const [cronInput, setCronInput] = useState('*/15 * * * *');
+  const [cronTimezone, setCronTimezone] = useState('UTC');
+  const [triggerModalTab, setTriggerModalTab] = useState<'webhook' | 'schedule'>('webhook');
+  const [webhookTestStatus, setWebhookTestStatus] = useState<string | null>(null);
 
-  const webhookUrl = `http://localhost:3001/webhooks/${workflow?.id || 'demo'}`;
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<any[]>([]);
+  const [isLoadingVersions, setIsLoadingVersions] = useState(false);
+
+  const activeWebhookTrigger = triggers.find((t) => t.type === 'webhook' && t.active) || triggers.find((t) => t.type === 'webhook');
+  const scheduleTriggers = triggers.filter((t) => t.type === 'schedule');
+  const webhookPath = activeWebhookTrigger?.webhookPath || workflow?.id || 'demo';
+  const webhookUrl = `http://localhost:3001/webhooks/${webhookPath}`;
+
+  useEffect(() => {
+    if (isWebhookModalOpen && workflow?.id) {
+      setIsLoadingTriggers(true);
+      setWebhookTestStatus(null);
+      triggerApi.list(workflow.id)
+        .then(setTriggers)
+        .catch(() => {})
+        .finally(() => setIsLoadingTriggers(false));
+    }
+  }, [isWebhookModalOpen, workflow?.id]);
+
+  useEffect(() => {
+    if (isHistoryOpen && workflow?.id) {
+      setIsLoadingVersions(true);
+      workflowApi.getVersions(workflow.id)
+        .then(setVersions)
+        .catch(() => {})
+        .finally(() => setIsLoadingVersions(false));
+    }
+  }, [isHistoryOpen, workflow?.id]);
+
+  const handleCreateWebhookTrigger = async () => {
+    if (!workflow) return;
+    try {
+      const created = await triggerApi.createWebhook(workflow.id, { method: 'POST', response: 'immediate' });
+      setTriggers((prev) => [created, ...prev]);
+    } catch (err) {
+      console.error('Failed to create webhook trigger:', err);
+    }
+  };
+
+  const handleCreateScheduleTrigger = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workflow || !cronInput.trim()) return;
+    try {
+      const created = await triggerApi.createSchedule(workflow.id, {
+        cron: cronInput.trim(),
+        timezone: cronTimezone.trim() || 'UTC',
+      });
+      setTriggers((prev) => [created, ...prev]);
+      setWebhookTestStatus(`Registered cron "${cronInput.trim()}"`);
+    } catch (err: any) {
+      setWebhookTestStatus(err.response?.data?.message || 'Invalid cron expression');
+    }
+  };
+
+  const handleDeleteTrigger = async (triggerId: string) => {
+    try {
+      await triggerApi.delete(triggerId);
+      setTriggers((prev) => prev.filter((t) => t.id !== triggerId));
+    } catch (err) {
+      console.error('Failed to delete trigger:', err);
+    }
+  };
+
+  const handleTestWebhookCall = async () => {
+    if (!workflow) return;
+    setWebhookTestStatus('Sending test POST request...');
+    try {
+      // Ensure workflow is active first so webhook executes cleanly
+      if (workflow.status !== 'active') {
+        const updated = await workflowApi.update(workflow.id, { status: 'active' });
+        setWorkflow({ ...workflow, status: updated.status, active: updated.active });
+      }
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: 'webhook.test', timestamp: new Date().toISOString(), source: 'AutoZure UI' }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setWebhookTestStatus(`Error ${res.status}: ${json.message || 'Failed'}`);
+        return;
+      }
+      setWebhookTestStatus(`Accepted (Run: ${String(json.executionId || '').slice(0, 10)})`);
+      if (json.executionId) {
+        setActiveExecution({
+          id: json.executionId,
+          workflowId: workflow.id,
+          workspaceId: workflow.workspaceId,
+          status: 'running',
+          triggerType: 'webhook',
+          startedAt: new Date(),
+        });
+      }
+    } catch (err: any) {
+      setWebhookTestStatus(`Network error: ${err.message}`);
+    }
+  };
+
+  const handleRestoreVersion = (ver: any) => {
+    if (!workflow || !ver?.graph) return;
+    setWorkflow({ ...workflow, graph: ver.graph });
+    setIsDirty(true);
+    setIsHistoryOpen(false);
+  };
 
   // Keyboard shortcut Ctrl+S (Save) & Ctrl+Enter (Run)
   useEffect(() => {
@@ -281,16 +397,27 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
 
         {/* Right Action Controls */}
         <div className="flex items-center gap-2">
-          {/* Webhook Modal Trigger */}
+          {/* Webhook / Triggers Modal Trigger */}
           <Button
             variant="outline"
             size="sm"
             onClick={() => setIsWebhookModalOpen(true)}
             className="rounded-xl text-zinc-300 hover:text-white border-zinc-800 gap-1.5 bg-zinc-900"
-            title="Inbound Webhook Trigger URL & curl test"
+            title="Inbound Webhook URLs & Cron Schedules"
           >
             <Globe className="h-3.5 w-3.5 text-zinc-300" />
             <span className="hidden md:inline">Webhook</span>
+          </Button>
+
+          {/* Version History Modal Trigger */}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setIsHistoryOpen(true)}
+            className="rounded-xl text-zinc-400 hover:text-white"
+            title="Workflow Version History"
+          >
+            <History className="h-3.5 w-3.5" />
           </Button>
 
           {/* Export / Import Menu */}
@@ -365,74 +492,216 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
         </div>
       </header>
 
-      {/* Webhook Details Dialog with shadcn Dialog */}
+      {/* Webhook & Schedule Triggers Dialog with shadcn Dialog */}
       <Dialog open={isWebhookModalOpen} onOpenChange={setIsWebhookModalOpen}>
-        <DialogContent className="max-w-lg bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
+        <DialogContent className="max-w-xl bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
           <DialogHeader>
             <div className="flex items-center gap-2.5">
               <div className="h-8 w-8 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-200">
                 <Globe className="h-4 w-4" />
               </div>
               <div>
-                <DialogTitle className="text-sm font-bold text-zinc-100">Inbound Webhook Trigger</DialogTitle>
+                <DialogTitle className="text-sm font-bold text-zinc-100">Inbound Webhook & Schedule Triggers</DialogTitle>
                 <DialogDescription className="text-xs text-zinc-400">
-                  Trigger this workflow from any external API or webhook
+                  Invoke this workflow over HTTP POST or run automatically on a cron schedule
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
 
-          <div className="mt-2 space-y-4">
-            <div>
-              <label className="block text-[11px] font-semibold text-zinc-300 uppercase tracking-wider mb-1 font-mono">
-                HTTP POST Endpoint URL
-              </label>
-              <div className="flex items-center gap-2">
-                <Input
-                  readOnly
-                  value={webhookUrl}
-                  className="font-mono text-zinc-100 text-xs bg-zinc-900 border-zinc-800"
-                />
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    navigator.clipboard.writeText(webhookUrl);
-                    setCopiedWebhook(true);
-                    setTimeout(() => setCopiedWebhook(false), 2000);
-                  }}
-                  className="bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-zinc-700 gap-1.5"
-                >
-                  {copiedWebhook ? <Check className="h-3.5 w-3.5 text-white" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedWebhook ? 'Copied' : 'Copy'}
-                </Button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-zinc-300 uppercase tracking-wider mb-1 font-mono">
-                Quick curl Test Command
-              </label>
-              <div className="relative">
-                <pre className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 overflow-x-auto leading-relaxed">
-                  {sampleCurl}
-                </pre>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() => {
-                    navigator.clipboard.writeText(sampleCurl);
-                    setCopiedCurl(true);
-                    setTimeout(() => setCopiedCurl(false), 2000);
-                  }}
-                  className="absolute top-2 right-2 text-zinc-400 hover:text-white"
-                  title="Copy curl"
-                >
-                  {copiedCurl ? <Check className="h-3.5 w-3.5 text-white" /> : <Copy className="h-3.5 w-3.5" />}
-                </Button>
-              </div>
-            </div>
+          {/* Tab Switcher */}
+          <div className="flex gap-1.5 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+            <button
+              type="button"
+              onClick={() => setTriggerModalTab('webhook')}
+              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+                triggerModalTab === 'webhook' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Webhook Endpoint
+            </button>
+            <button
+              type="button"
+              onClick={() => setTriggerModalTab('schedule')}
+              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+                triggerModalTab === 'schedule' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Cron Schedules ({scheduleTriggers.length})
+            </button>
           </div>
+
+          {triggerModalTab === 'webhook' ? (
+            <div className="mt-1 space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="webhook-endpoint-url" className="text-[11px] font-semibold text-zinc-300 uppercase tracking-wider font-mono">
+                    HTTP POST Endpoint URL
+                  </label>
+                  {!activeWebhookTrigger && (
+                    <button
+                      type="button"
+                      onClick={handleCreateWebhookTrigger}
+                      className="text-[10px] font-mono text-zinc-300 hover:text-white flex items-center gap-1 underline"
+                    >
+                      <PlusCircle className="h-3 w-3" /> Generate Unique Path & Secret
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="webhook-endpoint-url"
+                    name="webhook-endpoint-url"
+                    readOnly
+                    value={webhookUrl}
+                    className="font-mono text-zinc-100 text-xs bg-zinc-900 border-zinc-800"
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(webhookUrl);
+                      setCopiedWebhook(true);
+                      setTimeout(() => setCopiedWebhook(false), 2000);
+                    }}
+                    className="bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-zinc-700 gap-1.5 shrink-0"
+                  >
+                    {copiedWebhook ? <Check className="h-3.5 w-3.5 text-white" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedWebhook ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+              </div>
+
+              {activeWebhookTrigger?.webhookSecret && (
+                <div className="p-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-400 font-mono text-[10px] uppercase">Signing Secret:</span>
+                  <code className="font-mono text-[11px] text-zinc-200 truncate">{activeWebhookTrigger.webhookSecret}</code>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-zinc-300 uppercase tracking-wider mb-1 font-mono">
+                  Quick curl Test Command
+                </label>
+                <div className="relative">
+                  <pre className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 overflow-x-auto leading-relaxed">
+                    {sampleCurl}
+                  </pre>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => {
+                      navigator.clipboard.writeText(sampleCurl);
+                      setCopiedCurl(true);
+                      setTimeout(() => setCopiedCurl(false), 2000);
+                    }}
+                    className="absolute top-2 right-2 text-zinc-400 hover:text-white"
+                    title="Copy curl"
+                  >
+                    {copiedCurl ? <Check className="h-3.5 w-3.5 text-white" /> : <Copy className="h-3.5 w-3.5" />}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] font-mono text-zinc-400 truncate">
+                  {webhookTestStatus || (workflow?.status !== 'active' ? 'Note: Testing auto-activates workflow' : 'Workflow active and listening')}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleTestWebhookCall}
+                  className="rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-bold text-xs gap-1.5 shrink-0"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send Test Request
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-1 space-y-4">
+              <form onSubmit={handleCreateScheduleTrigger} className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label htmlFor="cron-expression-input" className="block text-[10px] font-mono uppercase text-zinc-400 mb-1">
+                      Cron Expression
+                    </label>
+                    <Input
+                      id="cron-expression-input"
+                      name="cron-expression-input"
+                      value={cronInput}
+                      onChange={(e) => setCronInput(e.target.value)}
+                      placeholder="*/15 * * * *"
+                      className="h-8 bg-zinc-950 border-zinc-800 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cron-timezone-input" className="block text-[10px] font-mono uppercase text-zinc-400 mb-1">
+                      Timezone
+                    </label>
+                    <Input
+                      id="cron-timezone-input"
+                      name="cron-timezone-input"
+                      value={cronTimezone}
+                      onChange={(e) => setCronTimezone(e.target.value)}
+                      placeholder="UTC"
+                      className="h-8 bg-zinc-950 border-zinc-800 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex gap-1.5 flex-wrap">
+                    {['* * * * *', '*/5 * * * *', '0 * * * *', '0 9 * * 1'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCronInput(preset)}
+                        className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] font-mono text-zinc-300"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <Button type="submit" size="sm" className="rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-bold text-xs">
+                    Add Schedule
+                  </Button>
+                </div>
+                {webhookTestStatus && <p className="text-[11px] font-mono text-zinc-300">{webhookTestStatus}</p>}
+              </form>
+
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {isLoadingTriggers ? (
+                  <p className="text-xs text-zinc-500 text-center py-4">Loading schedules...</p>
+                ) : scheduleTriggers.length === 0 ? (
+                  <p className="text-xs text-zinc-500 text-center py-4 border border-dashed border-zinc-800 rounded-xl">
+                    No cron schedules registered for this workflow.
+                  </p>
+                ) : (
+                  scheduleTriggers.map((trig) => (
+                    <div key={trig.id} className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs">
+                      <div className="flex items-center gap-2 font-mono">
+                        <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                        <span className="text-zinc-100 font-semibold">{String(trig.config?.cron || '')}</span>
+                        <span className="text-zinc-500 text-[10px]">({String(trig.config?.timezone || 'UTC')})</span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => handleDeleteTrigger(trig.id)}
+                        className="text-zinc-400 hover:text-white"
+                        title="Delete schedule"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
 
           <DialogFooter className="mt-4">
             <Button
@@ -440,6 +709,59 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
               onClick={() => setIsWebhookModalOpen(false)}
               className="text-xs font-semibold rounded-xl"
             >
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Workflow Version History Dialog */}
+      <Dialog open={isHistoryOpen} onOpenChange={setIsHistoryOpen}>
+        <DialogContent className="max-w-lg bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+              <History className="h-4 w-4" />
+              Version Snapshots
+            </DialogTitle>
+            <DialogDescription className="text-xs text-zinc-400">
+              Every graph save creates a version snapshot you can restore onto the canvas.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-2 max-h-72 overflow-y-auto mt-1">
+            {isLoadingVersions ? (
+              <div className="py-8 flex justify-center">
+                <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
+              </div>
+            ) : versions.length === 0 ? (
+              <p className="text-xs text-zinc-500 text-center py-8 border border-dashed border-zinc-800 rounded-xl">
+                No saved version snapshots yet. Save changes (Ctrl+S) to record a snapshot.
+              </p>
+            ) : (
+              versions.map((ver) => (
+                <div key={ver.id} className="flex items-center justify-between p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs">
+                  <div>
+                    <div className="font-mono font-bold text-zinc-100">Version v{ver.version}</div>
+                    <div className="text-[11px] text-zinc-400 font-mono">
+                      {(ver.graph?.nodes || []).length} nodes • {ver.createdAt ? new Date(ver.createdAt).toLocaleString() : 'Saved snapshot'}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleRestoreVersion(ver)}
+                    className="rounded-xl text-xs bg-zinc-950 border-zinc-700 hover:bg-white hover:text-zinc-950"
+                  >
+                    Restore
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <DialogFooter className="mt-3">
+            <Button variant="secondary" onClick={() => setIsHistoryOpen(false)} className="text-xs rounded-xl">
               Close
             </Button>
           </DialogFooter>

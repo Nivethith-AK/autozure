@@ -28,6 +28,7 @@ import {
   CreditCard,
   Contact,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import { workflowApi, executionApi } from '@/lib/api';
 import { Workflow, WorkflowGraph } from '@autozure/types';
@@ -584,6 +585,36 @@ export default function DashboardPage() {
     }
   };
 
+  const handleImportWorkflowJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const parsed = JSON.parse(event.target?.result as string);
+        if (!parsed?.graph || !Array.isArray(parsed.graph.nodes)) {
+          showToast('Invalid AutoZure workflow JSON format');
+          return;
+        }
+        setIsCreating(true);
+        const imported = await workflowApi.create({
+          name: parsed.name || file.name.replace(/\.json$/i, ''),
+          description: parsed.description || 'Imported workflow JSON',
+          graph: parsed.graph,
+        });
+        showToast(`Imported "${imported.name}"`);
+        router.push(`/editor/${imported.id}`);
+      } catch (err) {
+        console.error('Import failed:', err);
+        showToast('Failed to parse workflow JSON');
+      } finally {
+        setIsCreating(false);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   const handleUseTemplate = async (template: StarterTemplate) => {
     setIsCreating(true);
     try {
@@ -712,6 +743,21 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center gap-3">
+          <label
+            htmlFor="dashboard-import-json"
+            className="inline-flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 hover:border-zinc-700 px-3.5 py-2 text-xs font-semibold text-zinc-200 hover:text-white cursor-pointer transition-colors"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>Import JSON</span>
+            <input
+              id="dashboard-import-json"
+              name="dashboard-import-json"
+              type="file"
+              accept=".json"
+              onChange={handleImportWorkflowJson}
+              className="hidden"
+            />
+          </label>
           <Button
             onClick={handleCreateBlankWorkflow}
             disabled={isCreating}

@@ -1,7 +1,18 @@
 const puppeteer = require('C:/Users/Nive/AppData/Roaming/npm/node_modules/puppeteer-core');
+const fs = require('fs');
 const path = require('path');
 
-const CHROME_PATH = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+function findBrowserExecutable() {
+  const candidates = [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[2];
+}
+
+const CHROME_PATH = findBrowserExecutable();
 const BASE_URL = 'http://localhost:3000';
 
 async function deepAudit() {
@@ -24,7 +35,11 @@ async function deepAudit() {
     if (msg.type() === 'warning') consoleWarns.push(`[CONSOLE WARN] ${msg.text()}`);
   });
   page.on('pageerror', err => pageErrors.push(`[PAGE ERROR] ${err.toString()}`));
-  page.on('requestfailed', req => failedRequests.push(`[REQ FAILED] ${req.method()} ${req.url()}`));
+  page.on('requestfailed', req => {
+    const errText = req.failure()?.errorText || '';
+    if (req.url().includes('_rsc=') && errText.includes('ERR_ABORTED')) return;
+    failedRequests.push(`[REQ FAILED] ${req.method()} ${req.url()} (${errText})`);
+  });
   page.on('response', resp => {
     if (resp.status() >= 400) failedRequests.push(`[HTTP ${resp.status()}] ${resp.request().method()} ${resp.url()}`);
   });
@@ -214,6 +229,26 @@ async function deepAudit() {
   const handleCount = await page.$$eval('.react-flow__handle', els => els.length);
   console.log(`    Canvas Edge count: ${edgeCount}`);
   console.log(`    Canvas Handle count: ${handleCount}`);
+
+  // 11. Test Global Search & Secondary Routes (/executions, /plugins, /settings)
+  console.log('\n=== PART 3: AUDITING SECONDARY WINDOWS & GLOBAL SEARCH ===');
+  for (const route of ['/executions', '/plugins', '/settings?tab=workspace']) {
+    await page.goto(`${BASE_URL}${route}`, { waitUntil: 'networkidle2', timeout: 60000 });
+    await new Promise(r => setTimeout(r, 600));
+    const h1 = await page.$eval('h1', el => el.innerText).catch(() => 'No H1');
+    console.log(`11. Route ${route} loaded: "${h1}"`);
+  }
+
+  // Test Global Search dropdown on Dashboard
+  await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle2', timeout: 60000 });
+  const globalSearch = await page.$('#global-search');
+  if (globalSearch) {
+    await globalSearch.click();
+    await globalSearch.type('Welcome');
+    await new Promise(r => setTimeout(r, 400));
+    const hasMatch = await page.evaluate(() => document.body.innerText.includes('Welcome & Getting Started Pipeline'));
+    console.log(`12. Global Command Search match visible: ${hasMatch}`);
+  }
 
   // Summary
   console.log('\n=== AUDIT RESULTS SUMMARY ===');

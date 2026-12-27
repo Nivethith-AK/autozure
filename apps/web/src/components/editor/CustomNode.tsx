@@ -113,7 +113,7 @@ const ICON_MAP: Record<string, React.ElementType> = {
 export const CustomNode = memo(({ id, data, selected }: NodeProps) => {
   const selectNode = useWorkflowStore((s) => s.selectNode);
   const deleteNode = useWorkflowStore((s) => s.deleteNode);
-  const addNode = useWorkflowStore((s) => s.addNode);
+  const duplicateNode = useWorkflowStore((s) => s.duplicateNode);
   const activeExecution = useWorkflowStore((s) => s.activeExecution);
   const toggleNodeDisabled = useWorkflowStore((s) => s.toggleNodeDisabled);
   const nodeDefinitions = useWorkflowStore((s) => s.nodeDefinitions);
@@ -144,10 +144,7 @@ export const CustomNode = memo(({ id, data, selected }: NodeProps) => {
 
   const handleDuplicate = (e: React.MouseEvent) => {
     e.stopPropagation();
-    addNode(nodeData.type, {
-      x: (nodeData.position?.x || 100) + 40,
-      y: (nodeData.position?.y || 100) + 40,
-    });
+    duplicateNode(id);
   };
 
   const handleDelete = (e: React.MouseEvent) => {
@@ -326,6 +323,11 @@ export const CustomNode = memo(({ id, data, selected }: NodeProps) => {
               <Badge variant="destructive" className="gap-1 text-[10px] py-0 px-2 font-mono uppercase tracking-wider">
                 <XCircle className="h-2.5 w-2.5" />
                 failed
+              </Badge>
+            )}
+            {status === 'skipped' && (
+              <Badge variant="secondary" className="gap-1 text-[10px] py-0 px-2 font-mono uppercase tracking-wider text-zinc-500">
+                skipped
               </Badge>
             )}
           </div>

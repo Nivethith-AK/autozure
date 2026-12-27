@@ -1,12 +1,13 @@
 import { WorkflowGraph, Execution, NodeExecutionResult, ExecutionLog } from '@autozure/types';
-import { topologicalSort, getPredecessors } from './graph';
+import { topologicalSort } from './graph';
 import { nodeRegistry } from '../nodes/registry';
 import { ExecutionContext } from '../nodes/types';
 import { db, isDbConnected } from '../db';
 import { memoryStore } from '../db/memoryStore';
 import { executions, executionNodeResults, executionLogs, workflows } from '../db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { logger } from '../lib/logger';
+import { credentialService } from '../modules/credentials/credential.service';
 
 export interface ExecutionOptions {
   timeoutMs?: number;
@@ -28,6 +29,7 @@ export class WorkflowExecutor {
       if (!execution) throw new Error(`Execution ${executionId} not found`);
       execution.status = 'running';
       execution.startedAt = new Date();
+      memoryStore.schedulePersist();
     } else {
       // Mark execution as running
       await db.update(executions)
@@ -50,6 +52,13 @@ export class WorkflowExecutor {
       const sortedIds = topologicalSort(graph);
       const nodeMap = new Map(graph.nodes.map(n => [n.id, n]));
       const resultMap = new Map<string, unknown>(); // nodeId -> output data
+      const firedPortsMap = new Map<string, Set<string>>(); // nodeId -> fired output handle names
+      const skippedNodes = new Set<string>();
+
+      // Load baseline workspace credentials once per execution
+      const baseCredentials = await credentialService
+        .getWorkspaceCredentialsMap(execution.workspaceId)
+        .catch(() => ({}));
 
       // Store initial trigger data
       resultMap.set('__trigger__', triggerData);
@@ -57,38 +66,80 @@ export class WorkflowExecutor {
       for (const nodeId of sortedIds) {
         if (controller.signal.aborted) break;
 
+        // Honor live execution cancellation
+        if (!isDbConnected) {
+          if (memoryStore.executions.get(executionId)?.status === 'cancelled') {
+            await this.log(executionId, 'warn', 'Execution cancelled by user');
+            return;
+          }
+        } else {
+          const latest = await db.query.executions.findFirst({ where: eq(executions.id, executionId) });
+          if (latest?.status === 'cancelled') {
+            await this.log(executionId, 'warn', 'Execution cancelled by user');
+            return;
+          }
+        }
+
         const node = nodeMap.get(nodeId);
         if (!node) continue;
         if (node.data.disabled) {
+          skippedNodes.add(nodeId);
           await this.saveNodeResult(executionId, nodeId, node.data.type, 'skipped', {}, {});
+          await this.log(executionId, 'info', `Skipped disabled node: ${node.data.label || nodeId}`, nodeId);
           continue;
         }
 
-        // Gather inputs from predecessors
-        const predecessors = getPredecessors(nodeId, graph.edges);
+        // Gather inputs from active (non-skipped, matching-port) incoming edges
+        const incomingEdges = graph.edges.filter(e => e.target === nodeId);
         const inputs: Record<string, unknown[]> = {};
-        for (const predId of predecessors) {
-          inputs[predId] = [resultMap.get(predId) ?? {}];
-        }
-        // Include trigger data
-        if (predecessors.length === 0) {
+
+        if (incomingEdges.length > 0) {
+          const activeEdges = incomingEdges.filter((edge) => {
+            if (skippedNodes.has(edge.source)) return false;
+            const firedPorts = firedPortsMap.get(edge.source);
+            if (!firedPorts) return false;
+            if (firedPorts.has('__ALL__')) return true;
+            const handleName = edge.sourceHandle || 'output';
+            return firedPorts.has(handleName);
+          });
+
+          if (activeEdges.length === 0) {
+            skippedNodes.add(nodeId);
+            await this.saveNodeResult(executionId, nodeId, node.data.type, 'skipped', {}, {});
+            await this.log(executionId, 'info', `Skipped node (inactive branch): ${node.data.label || nodeId}`, nodeId);
+            continue;
+          }
+
+          for (const edge of activeEdges) {
+            if (!inputs[edge.source]) inputs[edge.source] = [];
+            inputs[edge.source].push(resultMap.get(edge.source) ?? {});
+          }
+        } else {
+          // Root / trigger node receives initial trigger payload
           inputs['__trigger__'] = [triggerData];
         }
 
         // Get the node handler
-        const handler = nodeRegistry.get(node.data.type || node.type);
+        const nodeType = node.data.type || node.type;
+        const handler = nodeRegistry.get(nodeType);
         if (!handler) {
-          await this.saveNodeResult(executionId, nodeId, node.data.type, 'failed', inputs, null, `Unknown node type: ${node.data.type}`);
-          await this.failExecution(executionId, `Unknown node type: ${node.data.type}`);
+          await this.saveNodeResult(executionId, nodeId, nodeType, 'failed', inputs, null, `Unknown node type: ${nodeType}`);
+          await this.failExecution(executionId, `Unknown node type: ${nodeType}`);
           return;
         }
+
+        // Merge node-specific selected credential if specified
+        const selectedCredId = node.data.parameters?._credentialId as string | undefined;
+        const nodeCredentials = selectedCredId
+          ? await credentialService.getWorkspaceCredentialsMap(execution.workspaceId, selectedCredId).catch(() => baseCredentials)
+          : baseCredentials;
 
         // Build execution context
         const ctx: ExecutionContext = {
           nodeId,
           parameters: node.data.parameters || {},
           inputs,
-          credentials: {},
+          credentials: nodeCredentials,
           executionId,
           workspaceId: execution.workspaceId,
           logger: {
@@ -101,7 +152,7 @@ export class WorkflowExecutor {
         };
 
         const startedAt = new Date();
-        await this.saveNodeResult(executionId, nodeId, node.data.type, 'running', inputs, null);
+        await this.saveNodeResult(executionId, nodeId, nodeType, 'running', inputs, null);
         await this.log(executionId, 'info', `Running node: ${node.data.label || nodeId}`, nodeId);
 
         try {
@@ -111,16 +162,31 @@ export class WorkflowExecutor {
 
           if (result.success) {
             resultMap.set(nodeId, result.data);
-            await this.saveNodeResult(executionId, nodeId, node.data.type, 'success', inputs, result.data, undefined, startedAt, finishedAt, durationMs);
+
+            // Determine which output ports fired (branch routing support)
+            const firedPorts = new Set<string>();
+            const dataBranch = (result.data as Record<string, unknown> | undefined)?.branch;
+            if (nodeType === 'logic.condition' && (dataBranch === 'true' || dataBranch === 'false')) {
+              firedPorts.add(dataBranch);
+            } else {
+              firedPorts.add('__ALL__');
+              firedPorts.add('output');
+              for (const out of handler.outputs || []) {
+                firedPorts.add(out.name);
+              }
+            }
+            firedPortsMap.set(nodeId, firedPorts);
+
+            await this.saveNodeResult(executionId, nodeId, nodeType, 'success', inputs, result.data, undefined, startedAt, finishedAt, durationMs);
             await this.log(executionId, 'info', `Node completed in ${durationMs}ms`, nodeId);
           } else {
-            await this.saveNodeResult(executionId, nodeId, node.data.type, 'failed', inputs, null, result.error, startedAt, finishedAt, durationMs);
+            await this.saveNodeResult(executionId, nodeId, nodeType, 'failed', inputs, null, result.error, startedAt, finishedAt, durationMs);
             await this.failExecution(executionId, result.error || 'Node failed');
             return;
           }
         } catch (err) {
           const error = err instanceof Error ? err.message : String(err);
-          await this.saveNodeResult(executionId, nodeId, node.data.type, 'failed', inputs, null, error, startedAt);
+          await this.saveNodeResult(executionId, nodeId, nodeType, 'failed', inputs, null, error, startedAt);
           await this.failExecution(executionId, error);
           return;
         }
@@ -142,6 +208,7 @@ export class WorkflowExecutor {
             wf.lastRunStatus = 'success';
           }
           await this.log(executionId, 'info', 'Execution completed successfully');
+          memoryStore.schedulePersist();
         } else {
           await db.update(executions)
             .set({ status: 'success', finishedAt: new Date() })
@@ -172,6 +239,7 @@ export class WorkflowExecutor {
         wf.lastRunStatus = 'failed';
       }
       await this.log(executionId, 'error', `Execution failed: ${error}`);
+      memoryStore.schedulePersist();
       return;
     }
 
@@ -224,25 +292,33 @@ export class WorkflowExecutor {
       return;
     }
 
-    // Upsert
+    // Safe select + update/insert (works with or without unique constraint)
     const existing = await db.query.executionNodeResults.findFirst({
-      where: eq(executionNodeResults.executionId, executionId),
+      where: and(
+        eq(executionNodeResults.executionId, executionId),
+        eq(executionNodeResults.nodeId, nodeId)
+      ),
     });
-    await db.insert(executionNodeResults).values({
-      executionId,
-      nodeId,
-      nodeType,
-      status,
-      inputData: inputData as any,
-      outputData: outputData as any,
-      error,
-      startedAt,
-      finishedAt,
-      durationMs,
-    }).onConflictDoUpdate({
-      target: [executionNodeResults.executionId, executionNodeResults.nodeId],
-      set: { status, outputData: outputData as any, error, finishedAt, durationMs },
-    }).catch(() => {});
+
+    if (existing) {
+      await db.update(executionNodeResults)
+        .set({ status, outputData: outputData as any, error, finishedAt, durationMs })
+        .where(eq(executionNodeResults.id, existing.id))
+        .catch(() => {});
+    } else {
+      await db.insert(executionNodeResults).values({
+        executionId,
+        nodeId,
+        nodeType,
+        status,
+        inputData: inputData as any,
+        outputData: outputData as any,
+        error,
+        startedAt,
+        finishedAt,
+        durationMs,
+      }).catch(() => {});
+    }
   }
 
   private async log(

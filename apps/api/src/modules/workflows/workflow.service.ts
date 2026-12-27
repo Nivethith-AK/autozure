@@ -33,6 +33,7 @@ export class WorkflowService {
         updatedAt: new Date(),
       };
       memoryStore.workflows.set(id, newWf);
+      memoryStore.schedulePersist();
       return newWf;
     }
 
@@ -52,9 +53,9 @@ export class WorkflowService {
     await workspaceService.assertRole(workspaceId, userId, ['owner', 'admin', 'editor', 'viewer']);
 
     if (!isDbConnected) {
-      return Array.from(memoryStore.workflows.values()).filter(
-        w => w.workspaceId === workspaceId
-      );
+      return Array.from(memoryStore.workflows.values())
+        .filter(w => w.workspaceId === workspaceId)
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
     }
 
     const offset = (page - 1) * pageSize;
@@ -101,6 +102,21 @@ export class WorkflowService {
     }
 
     if (!isDbConnected) {
+      if (data.graph) {
+        const existingVersions = memoryStore.workflowVersions.get(id) || [];
+        const nextVer = (existingVersions[0]?.version || 0) + 1;
+        memoryStore.workflowVersions.set(id, [
+          {
+            id: `ver-${Date.now()}`,
+            workflowId: id,
+            version: nextVer,
+            graph: data.graph,
+            createdBy: userId,
+            createdAt: new Date(),
+          },
+          ...existingVersions,
+        ]);
+      }
       const updated: any = {
         ...workflow,
         ...data,
@@ -108,6 +124,7 @@ export class WorkflowService {
         active: data.status ? data.status === 'active' : (workflow as any).active,
       };
       memoryStore.workflows.set(id, updated);
+      memoryStore.schedulePersist();
       return updated;
     }
 
@@ -144,6 +161,7 @@ export class WorkflowService {
     await workspaceService.assertRole(workspaceId, userId, ['owner', 'admin']);
     if (!isDbConnected) {
       memoryStore.workflows.delete(id);
+      memoryStore.schedulePersist();
       return;
     }
     await db.delete(workflows).where(eq(workflows.id, id));
@@ -179,6 +197,7 @@ export class WorkflowService {
         startedAt: new Date(),
       };
       memoryStore.executions.set(executionId, newExec);
+      memoryStore.schedulePersist();
       return { execution: newExec, graph: workflow.graph as WorkflowGraph };
     }
 

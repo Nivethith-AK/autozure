@@ -5,6 +5,7 @@ import { logger } from './lib/logger';
 import { db, setDbConnected } from './db';
 import { redis, setRedisConnected } from './lib/redis';
 import { startWorkers } from './workers';
+import { triggerService } from './modules/triggers/trigger.service';
 
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
@@ -30,6 +31,7 @@ async function main() {
     } catch (redisErr: any) {
       setRedisConnected(false);
       logger.warn(`⚠️ Redis connection unavailable (${redisErr.message}). Using direct in-process workflow execution.`);
+      await triggerService.initializeLocalSchedules();
     }
 
     // Start HTTP server
@@ -41,6 +43,7 @@ async function main() {
     // Graceful shutdown
     const shutdown = async (signal: string) => {
       logger.info(`${signal} received. Shutting down gracefully...`);
+      triggerService.stopAllLocalSchedules();
       server.close(async () => {
         try {
           await redis.quit();

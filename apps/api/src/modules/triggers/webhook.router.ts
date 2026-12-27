@@ -9,7 +9,8 @@ webhookRouter.all('/:path', asyncHandler(async (req: Request, res: Response) => 
     req.params.path,
     req.method,
     req.headers as Record<string, string>,
-    req.body
+    req.body,
+    req.query as Record<string, unknown>
   );
-  res.status(202).json(result);
+  res.status(result.status === 'pending' ? 202 : 200).json(result);
 }));

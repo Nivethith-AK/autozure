@@ -321,14 +321,7 @@ export default function PluginsPage() {
                   {/* Top Bar: Icon, Category & Toggle */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <div
-                        className="h-11 w-11 rounded-2xl flex items-center justify-center shadow-inner group-hover:scale-105 transition-transform"
-                        style={{
-                          backgroundColor: `${node.color || '#3b82f6'}18`,
-                          color: node.color || '#3b82f6',
-                          border: `1px solid ${node.color || '#3b82f6'}30`,
-                        }}
-                      >
+                      <div className="h-11 w-11 rounded-2xl flex items-center justify-center border border-zinc-700 bg-zinc-900 text-zinc-100 shadow-inner group-hover:scale-105 group-hover:border-zinc-500 transition-transform">
                         <NodeIcon nodeType={node.type} iconName={node.icon} className="h-5 w-5" />
                       </div>
                       <div>

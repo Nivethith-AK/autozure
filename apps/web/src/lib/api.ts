@@ -195,6 +195,20 @@ export const workflowApi = {
     apiClient.post<{ executionId: string; jobId: string; status: string }>(`/workflows/${id}/execute`, { data }).then((r) => r.data),
   getVersions: (id: string) => apiClient.get<any[]>(`/workflows/${id}/versions`).then((r) => r.data),
   getNodeDefinitions: () => apiClient.get<NodeDefinitionMeta[]>('/workflows/nodes').then((r) => r.data),
+  testNode: (
+    type: string,
+    payload: { parameters?: Record<string, unknown>; inputData?: unknown; credentialId?: string }
+  ) =>
+    apiClient
+      .post<{
+        success: boolean;
+        nodeType: string;
+        data: unknown;
+        error?: string;
+        durationMs: number;
+        logs: Array<{ level: string; message: string; timestamp: string }>;
+      }>(`/workflows/nodes/${encodeURIComponent(type)}/test`, payload)
+      .then((r) => r.data),
 };
 
 // --- Execution API ---
@@ -221,8 +235,10 @@ export const credentialApi = {
 export const triggerApi = {
   list: (workflowId: string) => apiClient.get<WorkflowTrigger[]>(`/triggers/${workflowId}`).then((r) => r.data),
   createWebhook: (workflowId: string, config: Record<string, unknown>) =>
-    apiClient.post<WorkflowTrigger & { webhookUrl: string }>(`/triggers/${workflowId}/webhook`, config).then((r) => r.data),
+    apiClient.post<WorkflowTrigger & { webhookUrl: string; webhookSecret?: string }>(`/triggers/${workflowId}/webhook`, config).then((r) => r.data),
   createSchedule: (workflowId: string, config: { cron: string; timezone?: string }) =>
     apiClient.post<WorkflowTrigger>(`/triggers/${workflowId}/schedule`, config).then((r) => r.data),
+  toggle: (triggerId: string, active: boolean) =>
+    apiClient.patch<WorkflowTrigger>(`/triggers/${triggerId}`, { active }).then((r) => r.data),
   delete: (triggerId: string) => apiClient.delete(`/triggers/${triggerId}`).then((r) => r.data),
 };

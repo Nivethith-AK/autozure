@@ -1,12 +1,15 @@
 import { Response } from 'express';
 import asyncHandler from 'express-async-handler';
 import { workflowService } from './workflow.service';
-import { createWorkflowSchema, updateWorkflowSchema, executeWorkflowSchema } from './workflow.schema';
+import { createWorkflowSchema, updateWorkflowSchema, executeWorkflowSchema, testNodeSchema } from './workflow.schema';
 import { AuthRequest } from '../../middleware/auth.middleware';
-import { UnauthorizedError } from '../../middleware/error.middleware';
+import { NotFoundError, UnauthorizedError } from '../../middleware/error.middleware';
 import { executionQueue } from '../../workers/queue';
 import { isRedisConnected } from '../../lib/redis';
 import { workflowExecutor } from '../../engine/executor';
+import { nodeRegistry } from '../../nodes/registry';
+import { credentialService } from '../credentials/credential.service';
+import { workspaceService } from '../workspaces/workspace.service';
 
 function getWorkspaceId(req: AuthRequest): string {
   const id = req.headers['x-workspace-id'] as string || req.query.workspaceId as string;
@@ -101,4 +104,66 @@ export const getWorkflowVersions = asyncHandler(async (req: AuthRequest, res: Re
 export const getNodeDefinitions = asyncHandler(async (_req: AuthRequest, res: Response) => {
   const nodes = workflowService.getNodeDefinitions();
   res.json(nodes);
+});
+
+export const testNodeStep = asyncHandler(async (req: AuthRequest, res: Response) => {
+  if (!req.user) throw new UnauthorizedError();
+  const workspaceId = getWorkspaceId(req);
+  await workspaceService.assertRole(workspaceId, req.user.sub, ['owner', 'admin', 'editor']);
+
+  const nodeType = req.params.type;
+  const handler = nodeRegistry.get(nodeType);
+  if (!handler) throw new NotFoundError(`Node type ${nodeType}`);
+
+  const { body } = testNodeSchema.parse({ body: req.body });
+  const credId = body.credentialId || (body.parameters._credentialId as string | undefined);
+  const credentials = await credentialService.getWorkspaceCredentialsMap(workspaceId, credId).catch(() => ({}));
+
+  const logs: Array<{ level: string; message: string; timestamp: string }> = [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort('Step test timeout (30s)'), 30_000);
+  const startedAt = Date.now();
+
+  try {
+    const inputs: Record<string, unknown[]> = {
+      input: [body.inputData ?? {}],
+      __trigger__: [body.inputData ?? {}],
+    };
+
+    const result = await handler.execute({
+      nodeId: `test-${Date.now()}`,
+      parameters: body.parameters,
+      inputs,
+      credentials,
+      executionId: `step-test-${Date.now()}`,
+      workspaceId,
+      logger: {
+        info: async (message) => { logs.push({ level: 'info', message, timestamp: new Date().toISOString() }); },
+        warn: async (message) => { logs.push({ level: 'warn', message, timestamp: new Date().toISOString() }); },
+        error: async (message) => { logs.push({ level: 'error', message, timestamp: new Date().toISOString() }); },
+        debug: async (message) => { logs.push({ level: 'debug', message, timestamp: new Date().toISOString() }); },
+      },
+      signal: controller.signal,
+    });
+
+    res.json({
+      success: result.success,
+      nodeType,
+      data: result.data ?? null,
+      error: result.error,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      logs,
+    });
+  } catch (err: any) {
+    res.json({
+      success: false,
+      nodeType,
+      data: null,
+      error: err?.message || String(err),
+      durationMs: Math.max(1, Date.now() - startedAt),
+      logs,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 });

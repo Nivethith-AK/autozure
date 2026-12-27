@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Trash2,
@@ -18,9 +18,11 @@ import {
   Code2,
   KeyRound,
   ExternalLink,
+  XCircle,
 } from 'lucide-react';
 import { useWorkflowStore } from '@/store/workflowStore';
-import { ParameterDefinition } from '@autozure/types';
+import { credentialApi, workflowApi } from '@/lib/api';
+import { Credential, ParameterDefinition } from '@autozure/types';
 import { NodeIcon } from '@/components/icons/NodeIcon';
 import Link from 'next/link';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -36,6 +38,7 @@ export function NodeConfigDrawer() {
   const nodeDefinitions = useWorkflowStore((s) => s.nodeDefinitions);
   const selectNode = useWorkflowStore((s) => s.selectNode);
   const updateNodeParameters = useWorkflowStore((s) => s.updateNodeParameters);
+  const updateNodeData = useWorkflowStore((s) => s.updateNodeData);
   const updateNodeLabel = useWorkflowStore((s) => s.updateNodeLabel);
   const toggleNodeDisabled = useWorkflowStore((s) => s.toggleNodeDisabled);
   const deleteNode = useWorkflowStore((s) => s.deleteNode);
@@ -43,11 +46,20 @@ export function NodeConfigDrawer() {
 
   const [activeTab, setActiveTab] = useState<string>('parameters');
   const [copiedData, setCopiedData] = useState<string | null>(null);
+  const [credentials, setCredentials] = useState<Credential[]>([]);
 
   // Live Step Testing state
   const [testPayload, setTestPayload] = useState('{\n  "test": true,\n  "sample": "data"\n}');
   const [testResult, setTestResult] = useState<any>(null);
   const [isTestingStep, setIsTestingStep] = useState(false);
+
+  // Reset stale step test result on node switch and refresh saved Vault credentials
+  useEffect(() => {
+    setTestResult(null);
+    if (selectedNodeId) {
+      credentialApi.list().then(setCredentials).catch(() => {});
+    }
+  }, [selectedNodeId]);
 
   if (!selectedNodeId || !selectedNode) return null;
 
@@ -69,31 +81,45 @@ export function NodeConfigDrawer() {
     setTimeout(() => setCopiedData(null), 2000);
   };
 
-  // Run a quick mock test of this step
+  // Run genuine isolated node step test on the backend engine
   const handleTestStep = async () => {
     setIsTestingStep(true);
     setTestResult(null);
     try {
-      let parsedInput = {};
+      let parsedInput: Record<string, unknown> = {};
       try {
         parsedInput = JSON.parse(testPayload);
-      } catch {}
+      } catch {
+        setTestResult({
+          success: false,
+          error: 'Invalid JSON in Sample Input Payload',
+          durationMs: 0,
+        });
+        setIsTestingStep(false);
+        return;
+      }
 
-      await new Promise((resolve) => setTimeout(resolve, 350));
+      const res = await workflowApi.testNode(nodeData.type, {
+        parameters,
+        inputData: parsedInput,
+        credentialId: parameters._credentialId as string | undefined,
+      });
+
       setTestResult({
-        success: true,
-        nodeType: nodeData.type,
+        success: res.success,
+        nodeType: res.nodeType,
         executedAt: new Date().toISOString(),
-        durationMs: 14,
-        output: {
-          ...parsedInput,
-          _processedBy: nodeData.label || nodeData.type,
-          _status: 'ok',
-          parametersUsed: parameters,
-        },
+        durationMs: res.durationMs,
+        output: res.data,
+        error: res.error,
+        logs: res.logs || [],
       });
     } catch (err: any) {
-      setTestResult({ success: false, error: err.message });
+      setTestResult({
+        success: false,
+        error: err.response?.data?.message || err.message || 'Step execution failed',
+        durationMs: 0,
+      });
     } finally {
       setIsTestingStep(false);
     }
@@ -109,14 +135,7 @@ export function NodeConfigDrawer() {
       {/* Top Header */}
       <div className="flex items-center justify-between p-4 border-b border-zinc-800 bg-zinc-950">
         <div className="flex items-center gap-3 overflow-hidden">
-          <div
-            className="h-8 w-8 rounded-xl flex items-center justify-center shrink-0 shadow-inner"
-            style={{
-              backgroundColor: `${nodeData.color || '#3b82f6'}20`,
-              color: nodeData.color || '#3b82f6',
-              border: `1px solid ${nodeData.color || '#3b82f6'}40`,
-            }}
-          >
+          <div className="h-8 w-8 rounded-xl flex items-center justify-center shrink-0 border border-zinc-700 bg-zinc-900 text-zinc-100 shadow-inner">
             <NodeIcon nodeType={nodeData.type} iconName={nodeData.icon} className="h-4 w-4" />
           </div>
           <div className="overflow-hidden">
@@ -206,6 +225,40 @@ export function NodeConfigDrawer() {
 
             <div className="h-px bg-zinc-800 my-2" />
 
+            {/* Vault Credential Selector (shown whenever node declares required credentials) */}
+            {(definition?.credentials || []).length > 0 && (
+              <div className="space-y-1.5 rounded-xl p-2.5 bg-zinc-900/80 border border-zinc-800">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="param-_credentialId" className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                    <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
+                    Vault Credential
+                  </label>
+                  <Link
+                    href="/settings?tab=credentials"
+                    className="text-[10px] text-zinc-400 hover:text-white hover:underline flex items-center gap-1 font-mono"
+                  >
+                    Configure <ExternalLink className="h-2.5 w-2.5" />
+                  </Link>
+                </div>
+                <select
+                  id="param-_credentialId"
+                  name="param-_credentialId"
+                  value={parameters._credentialId ?? ''}
+                  onChange={(e) => handleParamChange('_credentialId', e.target.value || undefined)}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-white transition-all"
+                >
+                  <option value="">Workspace Default ({definition?.credentials?.join(', ')})</option>
+                  {credentials
+                    .filter((c) => !definition?.credentials?.length || definition.credentials.includes(c.type))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.type})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
             {/* Dynamic Parameter Forms */}
             {(definition?.parameters || []).length === 0 ? (
               <p className="text-xs text-zinc-500 italic py-4 text-center">
@@ -246,7 +299,7 @@ export function NodeConfigDrawer() {
                   )}
 
                   {/* Render based on parameter type */}
-                  {param.type === 'string' && (
+                  {(param.type === 'string' || param.type === 'expression') && (
                     <Input
                       type="text"
                       id={`param-${param.name}`}
@@ -256,6 +309,67 @@ export function NodeConfigDrawer() {
                       placeholder={param.placeholder}
                       className="h-8 bg-zinc-900 border-zinc-800 text-xs font-mono rounded-xl"
                     />
+                  )}
+
+                  {param.type === 'credential' && (
+                    <select
+                      id={`param-${param.name}`}
+                      name={`param-${param.name}`}
+                      value={parameters[param.name] ?? ''}
+                      onChange={(e) => handleParamChange(param.name, e.target.value)}
+                      className="w-full rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-white transition-all"
+                    >
+                      <option value="">Select credential...</option>
+                      {credentials
+                        .filter((c) => !param.credentialType || c.type === param.credentialType)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.type})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+
+                  {param.type === 'color' && (
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        id={`param-${param.name}`}
+                        name={`param-${param.name}`}
+                        value={String(parameters[param.name] || '#ffffff')}
+                        onChange={(e) => handleParamChange(param.name, e.target.value)}
+                        className="h-8 w-12 rounded-lg bg-zinc-900 border border-zinc-800 cursor-pointer"
+                      />
+                      <span className="text-xs font-mono text-zinc-400">{String(parameters[param.name] || '#ffffff')}</span>
+                    </div>
+                  )}
+
+                  {param.type === 'multiselect' && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {(param.options || []).map((opt) => {
+                        const selectedVals: string[] = Array.isArray(parameters[param.name]) ? parameters[param.name] : [];
+                        const isChecked = selectedVals.includes(String(opt.value));
+                        return (
+                          <button
+                            key={String(opt.value)}
+                            type="button"
+                            onClick={() => {
+                              const next = isChecked
+                                ? selectedVals.filter((v) => v !== String(opt.value))
+                                : [...selectedVals, String(opt.value)];
+                              handleParamChange(param.name, next);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                              isChecked
+                                ? 'bg-white text-zinc-950 border-white font-semibold'
+                                : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
 
                   {param.type === 'number' && (
@@ -317,6 +431,22 @@ export function NodeConfigDrawer() {
                 </div>
               ))
             )}
+
+            {/* Node Annotations / Notes */}
+            <div className="pt-2 border-t border-zinc-800">
+              <label htmlFor="node-notes-input" className="block text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">
+                Node Notes
+              </label>
+              <Textarea
+                rows={2}
+                id="node-notes-input"
+                name="node-notes-input"
+                value={nodeData.notes ?? ''}
+                onChange={(e) => updateNodeData(selectedNodeId, { notes: e.target.value })}
+                placeholder="Document assumptions, payload notes, or team hints..."
+                className="bg-zinc-900 border-zinc-800 text-xs text-zinc-200 rounded-xl"
+              />
+            </div>
           </TabsContent>
 
           {/* TEST STEP TAB */}
@@ -359,16 +489,42 @@ export function NodeConfigDrawer() {
             </Button>
 
             {testResult && (
-              <div className="space-y-2 animate-in fade-in-50">
+              <div className="space-y-2.5 animate-in fade-in-50">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-zinc-100 flex items-center gap-1.5">
-                    <Check className="h-3.5 w-3.5 text-white" /> Step Execution Succeeded
-                  </span>
+                  {testResult.success ? (
+                    <span className="font-semibold text-zinc-100 flex items-center gap-1.5">
+                      <Check className="h-3.5 w-3.5 text-white" /> Step Execution Succeeded
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-zinc-300 flex items-center gap-1.5">
+                      <XCircle className="h-3.5 w-3.5 text-zinc-400" /> Step Execution Failed
+                    </span>
+                  )}
                   <span className="text-[11px] text-zinc-400 font-mono">{testResult.durationMs}ms</span>
                 </div>
-                <pre className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 overflow-x-auto max-h-56 leading-relaxed">
-                  {JSON.stringify(testResult.output, null, 2)}
-                </pre>
+
+                {testResult.error && (
+                  <pre className="p-3 rounded-xl bg-zinc-900 border border-zinc-700 text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                    {testResult.error}
+                  </pre>
+                )}
+
+                {testResult.output !== null && testResult.output !== undefined && (
+                  <pre className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-200 overflow-x-auto max-h-56 leading-relaxed">
+                    {JSON.stringify(testResult.output, null, 2)}
+                  </pre>
+                )}
+
+                {Array.isArray(testResult.logs) && testResult.logs.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-1">
+                    <span className="text-[10px] font-mono uppercase text-zinc-500">Step Logs</span>
+                    {testResult.logs.map((l: any, idx: number) => (
+                      <div key={idx} className="text-[11px] font-mono text-zinc-300">
+                        [{l.level}] {l.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </TabsContent>

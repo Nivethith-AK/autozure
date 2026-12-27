@@ -29,6 +29,7 @@ export class CredentialService {
         updatedAt: new Date(),
       };
       memoryStore.credentials.set(id, cred);
+      memoryStore.schedulePersist();
       return {
         id: cred.id,
         workspaceId: cred.workspaceId,
@@ -99,6 +100,52 @@ export class CredentialService {
     return JSON.parse(decrypt(cred.encryptedData, cred.iv));
   }
 
+  /** Build a merged credential key-value map for node execution inside a workspace */
+  async getWorkspaceCredentialsMap(
+    workspaceId: string,
+    preferredCredentialId?: string
+  ): Promise<Record<string, string>> {
+    const records: Array<{ id: string; type: string; encryptedData: string; iv: string }> = !isDbConnected
+      ? Array.from(memoryStore.credentials.values()).filter((c) => c.workspaceId === workspaceId)
+      : await db.query.credentials.findMany({
+          where: eq(credentials.workspaceId, workspaceId),
+        });
+
+    // Place the explicitly selected credential last so its fields override defaults
+    const ordered = [...records].sort((a, b) => {
+      if (a.id === preferredCredentialId) return 1;
+      if (b.id === preferredCredentialId) return -1;
+      return 0;
+    });
+
+    const merged: Record<string, string> = {};
+    for (const rec of ordered) {
+      try {
+        const decrypted = JSON.parse(decrypt(rec.encryptedData, rec.iv)) as Record<string, string>;
+        for (const [k, v] of Object.entries(decrypted)) {
+          if (typeof v === 'string' && v.length > 0) {
+            merged[k] = v;
+          }
+        }
+        // Also expose primary secret by credential provider type (e.g. 'openai', 'anthropic', 'google-ai')
+        const primary =
+          decrypted.apiKey ||
+          decrypted.token ||
+          decrypted.secret ||
+          decrypted.webhookUrl ||
+          decrypted.url ||
+          Object.values(decrypted).find((v) => typeof v === 'string' && v.length > 0);
+        if (primary) {
+          merged[rec.type] = primary;
+        }
+      } catch {
+        // Skip credentials encrypted under a rotated key
+      }
+    }
+
+    return merged;
+  }
+
   async update(id: string, userId: string, workspaceId: string, data: {
     name?: string;
     data?: Record<string, string>;
@@ -113,6 +160,7 @@ export class CredentialService {
         cred.iv = iv;
       }
       cred.updatedAt = new Date();
+      memoryStore.schedulePersist();
       return { id: cred.id, name: cred.name, type: cred.type, updatedAt: cred.updatedAt };
     }
 
@@ -135,6 +183,7 @@ export class CredentialService {
     await workspaceService.assertRole(workspaceId, userId, ['owner', 'admin']);
     if (!isDbConnected) {
       memoryStore.credentials.delete(id);
+      memoryStore.schedulePersist();
       return;
     }
     await db.delete(credentials).where(eq(credentials.id, id));

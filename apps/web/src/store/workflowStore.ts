@@ -10,6 +10,11 @@ import {
 } from '@autozure/types';
 import { applyNodeChanges, applyEdgeChanges, NodeChange, EdgeChange, Connection, addEdge, MarkerType } from '@xyflow/react';
 
+interface GraphSnapshot {
+  nodes: any[];
+  edges: any[];
+}
+
 interface WorkflowState {
   // Workflow metadata
   workflow: Workflow | null;
@@ -20,6 +25,8 @@ interface WorkflowState {
   // React Flow graph
   nodes: any[];
   edges: any[];
+  historyPast: GraphSnapshot[];
+  historyFuture: GraphSnapshot[];
 
   // Selection
   selectedNodeId: string | null;
@@ -40,14 +47,18 @@ interface WorkflowState {
   onNodesChange: (changes: NodeChange[]) => void;
   onEdgesChange: (changes: EdgeChange[]) => void;
   onConnect: (connection: Connection) => void;
+  undo: () => void;
+  redo: () => void;
 
   addNode: (nodeType: string, position: { x: number; y: number }) => void;
+  duplicateNode: (nodeId: string) => void;
   selectNode: (nodeId: string | null) => void;
   updateNodeParameters: (nodeId: string, parameters: Record<string, unknown>) => void;
   updateNodeData: (nodeId: string, data: Partial<any>) => void;
   updateNodeLabel: (nodeId: string, label: string) => void;
   toggleNodeDisabled: (nodeId: string) => void;
   deleteNode: (nodeId: string) => void;
+  deleteEdge: (edgeId: string) => void;
 
   setNodeDefinitions: (defs: NodeDefinitionMeta[]) => void;
   setActiveExecution: (exec: Execution | null) => void;
@@ -58,6 +69,14 @@ interface WorkflowState {
   getGraph: () => WorkflowGraph;
 }
 
+const cloneGraph = (nodes: any[], edges: any[]): GraphSnapshot => ({
+  nodes: JSON.parse(JSON.stringify(nodes)),
+  edges: JSON.parse(JSON.stringify(edges)),
+});
+
+const pushSnapshot = (state: WorkflowState): GraphSnapshot[] =>
+  [...state.historyPast, cloneGraph(state.nodes, state.edges)].slice(-30);
+
 export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   workflow: null,
   isDirty: false,
@@ -65,6 +84,8 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   isSaving: false,
   nodes: [],
   edges: [],
+  historyPast: [],
+  historyFuture: [],
   selectedNodeId: null,
   selectedNode: null,
   nodeDefinitions: [],
@@ -91,36 +112,65 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
         },
       };
     });
-    const rawEdges = workflow.graph?.edges || [];
+    const rawEdges = (workflow.graph?.edges || []).map((e) => ({
+      ...e,
+      type: e.type || 'smoothstep',
+      animated: e.animated !== undefined ? e.animated : true,
+      style: e.style || { stroke: '#d4d4d8', strokeWidth: 2 },
+      markerEnd: e.markerEnd || {
+        type: MarkerType.ArrowClosed,
+        width: 16,
+        height: 16,
+        color: '#d4d4d8',
+      },
+    }));
     set({
       workflow,
       nodes: rawNodes,
       edges: rawEdges,
+      historyPast: [],
+      historyFuture: [],
       isDirty: false,
       selectedNodeId: null,
       selectedNode: null,
     });
   },
 
-  setNodes: (nodes) => set({ nodes, isDirty: true }),
-  setEdges: (edges) => set({ edges, isDirty: true }),
+  setNodes: (nodes) => set((s) => ({
+    historyPast: pushSnapshot(s),
+    historyFuture: [],
+    nodes,
+    isDirty: true,
+  })),
+  setEdges: (edges) => set((s) => ({
+    historyPast: pushSnapshot(s),
+    historyFuture: [],
+    edges,
+    isDirty: true,
+  })),
 
   onNodesChange: (changes) => {
-    set({
-      nodes: applyNodeChanges(changes, get().nodes),
-      isDirty: true,
-    });
+    const hasStructural = changes.some((c) => c.type === 'remove');
+    set((s) => ({
+      ...(hasStructural ? { historyPast: pushSnapshot(s), historyFuture: [] } : {}),
+      nodes: applyNodeChanges(changes, s.nodes),
+      isDirty: changes.some((c) => c.type !== 'select') ? true : s.isDirty,
+    }));
   },
 
   onEdgesChange: (changes) => {
-    set({
-      edges: applyEdgeChanges(changes, get().edges),
-      isDirty: true,
-    });
+    const hasStructural = changes.some((c) => c.type === 'remove');
+    set((s) => ({
+      ...(hasStructural ? { historyPast: pushSnapshot(s), historyFuture: [] } : {}),
+      edges: applyEdgeChanges(changes, s.edges),
+      isDirty: changes.some((c) => c.type !== 'select') ? true : s.isDirty,
+    }));
   },
 
   onConnect: (connection) => {
-    set({
+    set((s) => ({
+      historyPast: pushSnapshot(s),
+      historyFuture: [],
       edges: addEdge(
         {
           ...connection,
@@ -134,8 +184,38 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
             color: '#d4d4d8',
           },
         },
-        get().edges
+        s.edges
       ),
+      isDirty: true,
+    }));
+  },
+
+  undo: () => {
+    const s = get();
+    if (s.historyPast.length === 0) return;
+    const prev = s.historyPast[s.historyPast.length - 1];
+    set({
+      historyPast: s.historyPast.slice(0, -1),
+      historyFuture: [cloneGraph(s.nodes, s.edges), ...s.historyFuture].slice(0, 30),
+      nodes: prev.nodes,
+      edges: prev.edges,
+      selectedNodeId: null,
+      selectedNode: null,
+      isDirty: true,
+    });
+  },
+
+  redo: () => {
+    const s = get();
+    if (s.historyFuture.length === 0) return;
+    const next = s.historyFuture[0];
+    set({
+      historyPast: [...s.historyPast, cloneGraph(s.nodes, s.edges)].slice(-30),
+      historyFuture: s.historyFuture.slice(1),
+      nodes: next.nodes,
+      edges: next.edges,
+      selectedNodeId: null,
+      selectedNode: null,
       isDirty: true,
     });
   },
@@ -170,10 +250,40 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
       },
     };
 
-    set({
-      nodes: [...get().nodes, newNode],
+    set((s) => ({
+      historyPast: pushSnapshot(s),
+      historyFuture: [],
+      nodes: [...s.nodes, newNode],
       selectedNodeId: id,
       selectedNode: newNode as unknown as WorkflowNode,
+      isDirty: true,
+    }));
+  },
+
+  duplicateNode: (nodeId) => {
+    const s = get();
+    const original = s.nodes.find((n) => n.id === nodeId);
+    if (!original) return;
+    const id = `node_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+    const cloned = {
+      ...JSON.parse(JSON.stringify(original)),
+      id,
+      selected: false,
+      position: {
+        x: (original.position?.x || 100) + 60,
+        y: (original.position?.y || 100) + 60,
+      },
+      data: {
+        ...JSON.parse(JSON.stringify(original.data)),
+        label: `${original.data?.label || 'Node'} (Copy)`,
+      },
+    };
+    set({
+      historyPast: pushSnapshot(s),
+      historyFuture: [],
+      nodes: [...s.nodes, cloned],
+      selectedNodeId: id,
+      selectedNode: cloned as unknown as WorkflowNode,
       isDirty: true,
     });
   },
@@ -274,13 +384,24 @@ export const useWorkflowStore = create<WorkflowState>((set, get) => ({
   },
 
   deleteNode: (nodeId) => {
-    set({
-      nodes: get().nodes.filter((n) => n.id !== nodeId),
-      edges: get().edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-      selectedNodeId: get().selectedNodeId === nodeId ? null : get().selectedNodeId,
-      selectedNode: get().selectedNodeId === nodeId ? null : get().selectedNode,
+    set((s) => ({
+      historyPast: pushSnapshot(s),
+      historyFuture: [],
+      nodes: s.nodes.filter((n) => n.id !== nodeId),
+      edges: s.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+      selectedNodeId: s.selectedNodeId === nodeId ? null : s.selectedNodeId,
+      selectedNode: s.selectedNodeId === nodeId ? null : s.selectedNode,
       isDirty: true,
-    });
+    }));
+  },
+
+  deleteEdge: (edgeId) => {
+    set((s) => ({
+      historyPast: pushSnapshot(s),
+      historyFuture: [],
+      edges: s.edges.filter((e) => e.id !== edgeId),
+      isDirty: true,
+    }));
   },
 
   setNodeDefinitions: (nodeDefinitions) => {

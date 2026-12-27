@@ -1,9 +1,20 @@
 const puppeteer = require('C:/Users/Nive/AppData/Roaming/npm/node_modules/puppeteer-core');
+const fs = require('fs');
 const path = require('path');
+
+function findBrowserExecutable() {
+  const candidates = [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || candidates[2];
+}
 
 async function captureScreenshots() {
   const browser = await puppeteer.launch({
-    executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    executablePath: findBrowserExecutable(),
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });

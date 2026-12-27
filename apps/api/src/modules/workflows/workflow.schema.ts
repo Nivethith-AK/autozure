@@ -66,3 +66,11 @@ export const executeWorkflowSchema = z.object({
     data: z.record(z.unknown()).optional().default({}),
   }),
 });
+
+export const testNodeSchema = z.object({
+  body: z.object({
+    parameters: z.record(z.unknown()).optional().default({}),
+    inputData: z.unknown().optional().default({}),
+    credentialId: z.string().optional(),
+  }),
+});

@@ -47,8 +47,8 @@ import {
   Flame,
   Terminal,
 } from 'lucide-react';
-import { credentialApi } from '@/lib/api';
-import { Credential } from '@autozure/types';
+import { credentialApi, workspaceApi } from '@/lib/api';
+import { Credential, Workspace } from '@autozure/types';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -390,20 +390,59 @@ function SettingsContent() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<Record<string, string>>({});
 
+  // Live workspace & system health state
+  const [workspace, setWorkspace] = useState<Workspace | null>(null);
+  const [workspaceNameInput, setWorkspaceNameInput] = useState('');
+  const [members, setMembers] = useState<any[]>([]);
+  const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
+  const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState<string | null>(null);
+  const [apiHealthy, setApiHealthy] = useState<boolean | null>(null);
+
   useEffect(() => {
-    async function loadCreds() {
+    async function loadSettings() {
       try {
         setIsLoading(true);
-        const list = await credentialApi.list();
+        const wsId = typeof window !== 'undefined' ? (localStorage.getItem('autozure_workspace_id') || 'ws-default-001') : 'ws-default-001';
+        const [list, ws, memberList] = await Promise.all([
+          credentialApi.list(),
+          workspaceApi.get(wsId).catch(() => null),
+          workspaceApi.getMembers(wsId).catch(() => []),
+        ]);
         setCredentials(list);
+        if (ws) {
+          setWorkspace(ws);
+          setWorkspaceNameInput(ws.name);
+        }
+        setMembers(memberList);
       } catch (err) {
-        console.error('Failed to load credentials:', err);
+        console.error('Failed to load settings:', err);
       } finally {
         setIsLoading(false);
       }
     }
-    loadCreds();
+    loadSettings();
+
+    fetch('http://localhost:3001/health')
+      .then((r) => setApiHealthy(r.ok))
+      .catch(() => setApiHealthy(false));
   }, []);
+
+  const handleSaveWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workspace || !workspaceNameInput.trim()) return;
+    setIsSavingWorkspace(true);
+    setWorkspaceSavedMsg(null);
+    try {
+      const updated = await workspaceApi.update(workspace.id, { name: workspaceNameInput.trim() });
+      setWorkspace(updated);
+      setWorkspaceSavedMsg('Workspace updated');
+      setTimeout(() => setWorkspaceSavedMsg(null), 3000);
+    } catch (err) {
+      console.error('Failed to update workspace:', err);
+    } finally {
+      setIsSavingWorkspace(false);
+    }
+  };
 
   const handleCreateCredential = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -688,7 +727,7 @@ function SettingsContent() {
                   http://localhost:3001
                 </span>
                 <Badge variant="default" className="mt-2 text-[10px] font-mono px-2 py-0 bg-white text-zinc-950 font-bold border-white">
-                  ONLINE • Healthy (Port 3001)
+                  {apiHealthy === false ? 'OFFLINE • Unreachable' : 'ONLINE • Healthy (Port 3001)'}
                 </Badge>
               </div>
 
@@ -733,48 +772,68 @@ function SettingsContent() {
               <p className="text-xs text-muted-foreground">Manage workspace branding, slug, and members.</p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="workspace-name-input" className="block text-xs font-medium text-zinc-300 mb-1">Workspace Name</label>
-                <Input
-                  type="text"
-                  id="workspace-name-input"
-                  name="workspace-name"
-                  defaultValue="Production Cluster"
-                  className="bg-zinc-900 border-zinc-800 text-xs text-zinc-100"
-                />
+            <form onSubmit={handleSaveWorkspace} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="workspace-name-input" className="block text-xs font-medium text-zinc-300 mb-1">Workspace Name</label>
+                  <Input
+                    type="text"
+                    id="workspace-name-input"
+                    name="workspace-name"
+                    value={workspaceNameInput || workspace?.name || 'Default Workspace'}
+                    onChange={(e) => setWorkspaceNameInput(e.target.value)}
+                    className="bg-zinc-900 border-zinc-800 text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="workspace-slug-input" className="block text-xs font-medium text-zinc-300 mb-1">Workspace Slug</label>
+                  <Input
+                    type="text"
+                    id="workspace-slug-input"
+                    name="workspace-slug"
+                    disabled
+                    value={workspace?.slug || 'default-workspace'}
+                    className="bg-zinc-900/60 border-zinc-800 text-xs text-muted-foreground font-mono"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="workspace-slug-input" className="block text-xs font-medium text-zinc-300 mb-1">Workspace Slug</label>
-                <Input
-                  type="text"
-                  id="workspace-slug-input"
-                  name="workspace-slug"
-                  disabled
-                  defaultValue="ws-production-cluster"
-                  className="bg-zinc-900/60 border-zinc-800 text-xs text-muted-foreground font-mono"
-                />
+
+              <div className="flex items-center gap-3">
+                <Button
+                  type="submit"
+                  disabled={isSavingWorkspace}
+                  className="rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-bold text-xs"
+                >
+                  {isSavingWorkspace ? 'Saving...' : 'Save Workspace'}
+                </Button>
+                {workspaceSavedMsg && (
+                  <span className="text-xs text-zinc-300 font-mono flex items-center gap-1">
+                    <Check className="h-3.5 w-3.5 text-white" /> {workspaceSavedMsg}
+                  </span>
+                )}
               </div>
-            </div>
+            </form>
 
             {/* Members list */}
             <div className="space-y-3">
               <h3 className="text-xs font-bold text-zinc-300 uppercase tracking-wider">Workspace Members</h3>
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 divide-y divide-zinc-800">
-                <div className="flex items-center justify-between p-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="h-8 w-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-white">
-                      A
+                {(members.length > 0 ? members : [{ userId: 'default', role: 'owner', user: { email: 'admin@autozure.local', name: 'AutoZure Administrator' } }]).map((m: any) => (
+                  <div key={m.userId} className="flex items-center justify-between p-3.5">
+                    <div className="flex items-center gap-3">
+                      <div className="h-8 w-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center text-xs font-bold text-white">
+                        {String(m.user?.email || 'A')[0].toUpperCase()}
+                      </div>
+                      <div>
+                        <span className="block text-xs font-semibold text-zinc-200">{m.user?.email || 'admin@autozure.local'}</span>
+                        <span className="block text-[10px] text-muted-foreground">{m.user?.name || 'Administrator'}</span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="block text-xs font-semibold text-zinc-200">admin@autozure.local</span>
-                      <span className="block text-[10px] text-muted-foreground">AutoZure Administrator</span>
-                    </div>
+                    <Badge variant="default" className="text-[10px] font-mono px-2.5 py-0 bg-white text-zinc-950 font-bold border-white uppercase">
+                      {m.role || 'OWNER'}
+                    </Badge>
                   </div>
-                  <Badge variant="default" className="text-[10px] font-mono px-2.5 py-0 bg-white text-zinc-950 font-bold border-white">
-                    OWNER
-                  </Badge>
-                </div>
+                ))}
               </div>
             </div>
           </Card>

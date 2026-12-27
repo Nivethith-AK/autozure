@@ -185,6 +185,7 @@ export const executionNodeResults = pgTable('execution_node_results', {
 }, (t) => ({
   executionIdx: index('enr_execution_idx').on(t.executionId),
   nodeIdx: index('enr_node_idx').on(t.nodeId),
+  execNodeUniqueIdx: uniqueIndex('enr_exec_node_idx').on(t.executionId, t.nodeId),
 }));
 
 export const executionLogs = pgTable('execution_logs', {

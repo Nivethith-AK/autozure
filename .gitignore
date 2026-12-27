@@ -7,4 +7,6 @@ coverage
 *.env.local
 *.tsbuildinfo
 scripts/*.png
+data/
+*.autozure-store.json
 

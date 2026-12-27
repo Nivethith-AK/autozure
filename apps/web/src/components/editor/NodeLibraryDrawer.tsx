@@ -224,14 +224,7 @@ export function NodeLibraryDrawer({ isOpen, onClose }: NodeLibraryDrawerProps) {
                   onClick={() => handleAddNode(node.type)}
                   className="group relative flex items-start gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/60 p-3 hover:border-zinc-600 hover:bg-zinc-900 cursor-grab active:cursor-grabbing transition-all hover:scale-[1.01] hover:shadow-xl shadow-sm"
                 >
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-inner transition-transform group-hover:scale-105"
-                    style={{
-                      backgroundColor: `${node.color || '#3b82f6'}18`,
-                      color: node.color || '#3b82f6',
-                      border: `1px solid ${node.color || '#3b82f6'}35`,
-                    }}
-                  >
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 shadow-inner transition-transform group-hover:scale-105 group-hover:border-zinc-500">
                     <NodeIcon nodeType={node.type} iconName={node.icon} className="h-5 w-5" />
                   </div>
 
@@ -250,6 +243,11 @@ export function NodeLibraryDrawer({ isOpen, onClose }: NodeLibraryDrawerProps) {
                   </div>
 
                   <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAddNode(node.type);
+                    }}
                     className="absolute right-3 top-3 opacity-0 group-hover:opacity-100 rounded-lg p-1.5 bg-white text-zinc-950 hover:bg-zinc-200 transition-all shadow-md font-bold"
                     title="Add to canvas"
                   >

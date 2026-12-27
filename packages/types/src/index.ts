@@ -174,7 +174,10 @@ export interface WorkflowTrigger {
   type: TriggerType;
   config: Record<string, unknown>;
   active: boolean;
+  webhookPath?: string;
+  webhookSecret?: string;
   createdAt: Date;
+  updatedAt?: Date;
 }
 
 export interface WebhookTriggerConfig {
