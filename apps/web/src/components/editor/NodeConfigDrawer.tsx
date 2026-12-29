@@ -267,7 +267,14 @@ export function NodeConfigDrawer() {
                 This node requires no manual parameters.
               </p>
             ) : (
-              (definition?.parameters || []).map((param: ParameterDefinition) => (
+              (definition?.parameters || [])
+                .filter((param: ParameterDefinition) => {
+                  if (!param.dependsOn) return true;
+                  const controllerParam = definition?.parameters.find((p) => p.name === param.dependsOn?.name);
+                  const currentVal = parameters[param.dependsOn.name] ?? controllerParam?.default;
+                  return currentVal === param.dependsOn.value;
+                })
+                .map((param: ParameterDefinition) => (
                 <div key={param.name} className="space-y-1.5 rounded-xl p-2.5 bg-zinc-900/60 border border-zinc-800">
                   <div className="flex items-center justify-between">
                     <label htmlFor={`param-${param.name}`} className="text-xs font-medium text-zinc-200 flex items-center gap-1">

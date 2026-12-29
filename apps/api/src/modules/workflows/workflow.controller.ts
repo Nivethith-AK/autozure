@@ -7,6 +7,7 @@ import { NotFoundError, UnauthorizedError } from '../../middleware/error.middlew
 import { executionQueue } from '../../workers/queue';
 import { isRedisConnected } from '../../lib/redis';
 import { workflowExecutor } from '../../engine/executor';
+import { resolveNodeParameters } from '../../engine/template';
 import { nodeRegistry } from '../../nodes/registry';
 import { credentialService } from '../credentials/credential.service';
 import { workspaceService } from '../workspaces/workspace.service';
@@ -130,9 +131,11 @@ export const testNodeStep = asyncHandler(async (req: AuthRequest, res: Response)
       __trigger__: [body.inputData ?? {}],
     };
 
+    const resolvedParams = resolveNodeParameters(body.parameters, inputs);
+
     const result = await handler.execute({
       nodeId: `test-${Date.now()}`,
-      parameters: body.parameters,
+      parameters: resolvedParams,
       inputs,
       credentials,
       executionId: `step-test-${Date.now()}`,

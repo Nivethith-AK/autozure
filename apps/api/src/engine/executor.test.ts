@@ -105,4 +105,58 @@ describe('WorkflowExecutor Engine', () => {
 
     await credentialService.delete(created.id, userId, workspaceId);
   });
+
+  it('interpolates {{input.*}} and {{$node[...]}} templates across multi-node execution', async () => {
+    const executionId = 'exec-template-test-1';
+    memoryStore.executions.set(executionId, {
+      id: executionId,
+      workflowId: 'wf-sample-welcome',
+      workspaceId,
+      status: 'pending',
+      triggerType: 'manual',
+      startedAt: new Date(),
+    } as any);
+
+    const graph: WorkflowGraph = {
+      nodes: [
+        {
+          id: 'n-trig',
+          type: 'trigger.manual',
+          position: { x: 0, y: 0 },
+          data: {
+            type: 'trigger.manual',
+            label: 'Trigger',
+            parameters: { data: JSON.stringify({ account: 'autozure-pro', count: 7 }) },
+          },
+        },
+        {
+          id: 'n-var',
+          type: 'data.setVariable',
+          position: { x: 200, y: 0 },
+          data: {
+            type: 'data.setVariable',
+            label: 'Render Banner',
+            parameters: {
+              assignments: JSON.stringify({
+                banner: 'Account={{input.account}} Count={{$trigger.initialCount}}',
+                fromNode: '{{$node["n-trig"].account}}',
+              }),
+              keepOriginal: true,
+            },
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'n-trig', target: 'n-var', sourceHandle: 'output', targetHandle: 'input' },
+      ],
+    };
+
+    await executor.execute(executionId, graph, { initialCount: 99 });
+
+    const results = memoryStore.nodeResults.get(executionId) || [];
+    const varRes = results.find((r) => r.nodeId === 'n-var');
+    expect(varRes?.status).toBe('success');
+    expect((varRes?.outputData as any)?.banner).toBe('Account=autozure-pro Count=99');
+    expect((varRes?.outputData as any)?.fromNode).toBe('autozure-pro');
+  });
 });

@@ -1,5 +1,6 @@
 import { WorkflowGraph, Execution, NodeExecutionResult, ExecutionLog } from '@autozure/types';
 import { topologicalSort } from './graph';
+import { resolveNodeParameters } from './template';
 import { nodeRegistry } from '../nodes/registry';
 import { ExecutionContext } from '../nodes/types';
 import { db, isDbConnected } from '../db';
@@ -134,10 +135,17 @@ export class WorkflowExecutor {
           ? await credentialService.getWorkspaceCredentialsMap(execution.workspaceId, selectedCredId).catch(() => baseCredentials)
           : baseCredentials;
 
+        // Resolve {{input.*}}, {{$json.*}}, {{$trigger.*}}, and {{$node[...]}} templates dynamically
+        const resolvedParams = resolveNodeParameters(
+          node.data.parameters || {},
+          inputs,
+          resultMap
+        );
+
         // Build execution context
         const ctx: ExecutionContext = {
           nodeId,
-          parameters: node.data.parameters || {},
+          parameters: resolvedParams,
           inputs,
           credentials: nodeCredentials,
           executionId,
