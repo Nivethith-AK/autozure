@@ -84,23 +84,27 @@ async function deepAudit() {
     return Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('New Workflow'));
   });
   if (newWorkflowBtn) {
-    await newWorkflowBtn.click();
-    await new Promise(r => setTimeout(r, 600));
-    // Check if dialog opened
-    const dialogOpen = await page.evaluate(() => {
-      const d = document.querySelector('[role="dialog"], [class*="dialog"]');
-      return !!d;
-    });
-    console.log(`   New Workflow Dialog opened: ${dialogOpen}`);
-
-    // If clicking New Workflow navigates to editor, test navigation and return
     console.log('   Clicking "New Workflow" button...');
     await newWorkflowBtn.click();
-    await new Promise(r => setTimeout(r, 1200));
-    console.log(`   Navigated to: ${page.url()}`);
-    if (page.url().includes('/editor/')) {
+    await page.waitForFunction(() => window.location.pathname.includes('/editor/'), { timeout: 10000 }).catch(() => {});
+    const createdUrl = page.url();
+    console.log(`   Navigated to: ${createdUrl}`);
+    if (createdUrl.includes('/editor/')) {
       console.log('   ✓ Blank workflow created and redirected to editor successfully!');
-      // Navigate back to dashboard to finish dashboard tests
+      const createdId = createdUrl.split('/editor/')[1]?.split('?')[0];
+      if (createdId && createdId !== 'wf-sample-welcome') {
+        await page.evaluate(async (id) => {
+          const token = localStorage.getItem('autozure_token');
+          const wsId = localStorage.getItem('autozure_workspace_id') || 'ws-default-001';
+          if (token) {
+            await fetch(`/api/v1/workflows/${id}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${token}`, 'x-workspace-id': wsId },
+            });
+          }
+        }, createdId);
+      }
+      // Navigate back to dashboard
       await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle2', timeout: 60000 });
       await new Promise(r => setTimeout(r, 600));
     }
@@ -145,43 +149,49 @@ async function deepAudit() {
     const drawerTabs = await page.$$eval('aside button[role="tab"]', els => els.map(e => e.textContent.trim()));
     console.log(`   Drawer Tabs: ${drawerTabs.join(', ')}`);
 
-    // Click each tab
+    // Click each tab (dispatch pointer/mouse sequence so Radix Tabs activates)
     for (const tabName of ['Params', 'Test', 'Inspect', 'Docs']) {
-      const tabHandle = await page.evaluateHandle((name) => {
-        return Array.from(document.querySelectorAll('aside button[role="tab"]')).find(t => t.textContent.includes(name));
+      const switched = await page.evaluate((name) => {
+        const el = Array.from(document.querySelectorAll('aside button[role="tab"]')).find(t => t.textContent.includes(name));
+        if (!el) return false;
+        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        el.click();
+        return true;
       }, tabName);
-      if (tabHandle) {
-        const canClick = await page.evaluate(el => !!el, tabHandle);
-        if (canClick) {
-          await tabHandle.click();
-          await new Promise(r => setTimeout(r, 300));
-          console.log(`   Switched to drawer tab: ${tabName}`);
-        }
+      if (switched) {
+        await new Promise(r => setTimeout(r, 300));
+        console.log(`   Switched to drawer tab: ${tabName}`);
       }
     }
 
-    // On Test tab, test "Execute Step Test"
+    // On Test tab, switch to Test first and test "Execute Step Test"
+    await page.evaluate(() => {
+      const el = Array.from(document.querySelectorAll('aside button[role="tab"]')).find(t => t.textContent.includes('Test'));
+      if (el) {
+        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        el.click();
+      }
+    });
+    await new Promise(r => setTimeout(r, 300));
     const testStepBtn = await page.evaluateHandle(() => {
       return Array.from(document.querySelectorAll('aside button')).find(b => b.textContent.includes('Execute Step Test'));
     });
     if (testStepBtn && await page.evaluate(el => !!el, testStepBtn)) {
       console.log('   Testing Live Step Evaluator button...');
       await testStepBtn.click();
-      await new Promise(r => setTimeout(r, 600));
+      await new Promise(r => setTimeout(r, 800));
       const testResultSuccess = await page.evaluate(() => {
         return document.querySelector('aside')?.textContent?.includes('Step Execution Succeeded');
       });
       console.log(`   Step Execution Succeeded: ${testResultSuccess}`);
     }
 
-    // Switch back to Params
-    const paramsTab = await page.evaluateHandle(() => {
-      return Array.from(document.querySelectorAll('aside button[role="tab"]')).find(t => t.textContent.includes('Params'));
-    });
-    if (paramsTab && await page.evaluate(el => !!el, paramsTab)) await paramsTab.click();
-
-    // Close drawer via X button
-    const closeDrawerBtn = await page.$('aside button:has(svg.lucide-x), aside button');
+    // Close drawer via explicit X button
+    const closeDrawerBtn = await page.$('aside button[aria-label="Close Drawer"]');
     if (closeDrawerBtn) {
       await closeDrawerBtn.click();
       await new Promise(r => setTimeout(r, 300));

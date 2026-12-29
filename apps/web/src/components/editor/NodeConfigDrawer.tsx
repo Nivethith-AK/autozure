@@ -168,6 +168,8 @@ export function NodeConfigDrawer() {
             size="icon-sm"
             onClick={() => selectNode(null)}
             className="rounded-lg text-zinc-400 hover:text-white"
+            title="Close Drawer"
+            aria-label="Close Drawer"
           >
             <X className="h-4 w-4" />
           </Button>
