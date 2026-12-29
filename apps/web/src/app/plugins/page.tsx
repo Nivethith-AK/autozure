@@ -50,6 +50,7 @@ import {
   Blocks,
   ArrowRight,
   ExternalLink,
+  Trash2,
 } from 'lucide-react';
 import { workflowApi } from '@/lib/api';
 import { NodeDefinitionMeta } from '@autozure/types';
@@ -57,6 +58,7 @@ import { NodeIcon } from '@/components/icons/NodeIcon';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import {
   Dialog,
@@ -75,7 +77,13 @@ export default function PluginsPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [disabledNodes, setDisabledNodes] = useState<Set<string>>(new Set());
   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
-  const [customPackageName, setCustomPackageName] = useState('');
+  const [pluginLabel, setPluginLabel] = useState('');
+  const [pluginCategory, setPluginCategory] = useState('integrations');
+  const [pluginDescription, setPluginDescription] = useState('');
+  const [pluginMode, setPluginMode] = useState<'http' | 'script'>('http');
+  const [pluginMethod, setPluginMethod] = useState('POST');
+  const [pluginEndpoint, setPluginEndpoint] = useState('');
+  const [pluginCode, setPluginCode] = useState('return { ...($input), processed: true };');
   const [isInstalling, setIsInstalling] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -85,6 +93,12 @@ export default function PluginsPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = JSON.parse(localStorage.getItem('autozure_disabled_plugins') || '[]');
+        if (Array.isArray(saved)) setDisabledNodes(new Set(saved));
+      } catch {}
+    }
     async function loadNodes() {
       try {
         setIsLoading(true);
@@ -108,6 +122,9 @@ export default function PluginsPage() {
       } else {
         next.add(type);
         showToast(`Plugin "${type}" disabled`);
+      }
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('autozure_disabled_plugins', JSON.stringify(Array.from(next)));
       }
       return next;
     });
@@ -152,16 +169,41 @@ export default function PluginsPage() {
     }
   };
 
-  const handleInstallCustomPlugin = (e: React.FormEvent) => {
+  const handleInstallCustomPlugin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customPackageName.trim()) return;
+    if (!pluginLabel.trim() || !pluginDescription.trim()) return;
     setIsInstalling(true);
-    setTimeout(() => {
-      setIsInstalling(false);
+    try {
+      const created = await workflowApi.createCustomPlugin({
+        label: pluginLabel.trim(),
+        category: pluginCategory,
+        description: pluginDescription.trim(),
+        mode: pluginMode,
+        method: pluginMethod,
+        endpointUrl: pluginMode === 'http' ? pluginEndpoint.trim() : undefined,
+        code: pluginMode === 'script' ? pluginCode : undefined,
+      });
+      setNodes((prev) => [created, ...prev]);
       setIsInstallModalOpen(false);
-      showToast(`Plugin "${customPackageName}" installed successfully!`);
-      setCustomPackageName('');
-    }, 1000);
+      showToast(`Custom connector "${created.label}" registered and live!`);
+      setPluginLabel('');
+      setPluginDescription('');
+      setPluginEndpoint('');
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Failed to register custom connector');
+    } finally {
+      setIsInstalling(false);
+    }
+  };
+
+  const handleDeleteCustomPlugin = async (type: string) => {
+    try {
+      await workflowApi.deleteCustomPlugin(type);
+      setNodes((prev) => prev.filter((n) => n.type !== type));
+      showToast(`Removed custom connector "${type}"`);
+    } catch (err: any) {
+      showToast(err.response?.data?.message || 'Failed to remove connector');
+    }
   };
 
   const categories = useMemo(() => {
@@ -368,14 +410,24 @@ export default function PluginsPage() {
                       </Badge>
                     )}
                     <Badge variant="outline" className="text-[10px] font-mono px-2 py-0 text-muted-foreground border-zinc-800">
-                      v1.0
+                      {node.type.startsWith('custom.') ? 'Custom' : 'v1.0'}
                     </Badge>
                   </div>
                 </div>
 
                 {/* Card Actions */}
                 <div className="mt-5 pt-3.5 border-t border-border flex items-center justify-between">
-                  {hasCredentials ? (
+                  {node.type.startsWith('custom.') ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleDeleteCustomPlugin(node.type)}
+                      className="p-0 h-auto text-[11px] font-medium text-zinc-400 hover:text-white gap-1 hover:bg-transparent"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Uninstall
+                    </Button>
+                  ) : hasCredentials ? (
                     <Button variant="link" size="sm" asChild className="p-0 h-auto text-[11px] font-medium text-zinc-400 hover:text-white gap-1">
                       <Link href="/settings?tab=credentials" title="Manage connector API credentials in vault">
                         <KeyRound className="h-3 w-3" />
@@ -404,28 +456,140 @@ export default function PluginsPage() {
 
       {/* Install Custom Plugin Dialog with shadcn Dialog */}
       <Dialog open={isInstallModalOpen} onOpenChange={setIsInstallModalOpen}>
-        <DialogContent className="max-w-md bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
+        <DialogContent className="max-w-lg bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
           <DialogHeader>
-            <DialogTitle className="text-sm font-bold text-zinc-100">Install Custom Connector</DialogTitle>
+            <DialogTitle className="text-sm font-bold text-zinc-100">Register Custom Connector</DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Register custom npm packages, OpenAPI specs, or third-party AutoZure connector bundles.
+              Build a persistent custom HTTP endpoint or JavaScript connector immediately available across workflows.
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleInstallCustomPlugin} className="mt-2 space-y-4">
+          <form onSubmit={handleInstallCustomPlugin} className="mt-2 space-y-3.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="custom-plugin-label" className="block text-xs font-medium text-zinc-300 mb-1">
+                  Connector Name
+                </label>
+                <Input
+                  id="custom-plugin-label"
+                  name="custom-plugin-label"
+                  type="text"
+                  required
+                  placeholder="e.g. Internal CRM Sync"
+                  value={pluginLabel}
+                  onChange={(e) => setPluginLabel(e.target.value)}
+                  className="text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="custom-plugin-category" className="block text-xs font-medium text-zinc-300 mb-1">
+                  Category
+                </label>
+                <select
+                  id="custom-plugin-category"
+                  name="custom-plugin-category"
+                  value={pluginCategory}
+                  onChange={(e) => setPluginCategory(e.target.value)}
+                  className="w-full h-9 rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-xs text-zinc-100 focus:outline-none focus:border-white"
+                >
+                  <option value="integrations">Integrations</option>
+                  <option value="actions">Actions</option>
+                  <option value="data">Data</option>
+                  <option value="ai">AI</option>
+                  <option value="crm">CRM</option>
+                  <option value="utils">Utils</option>
+                </select>
+              </div>
+            </div>
+
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1">
-                Package Name or GitHub Repository
+              <label htmlFor="custom-plugin-desc" className="block text-xs font-medium text-zinc-300 mb-1">
+                Description
               </label>
               <Input
+                id="custom-plugin-desc"
+                name="custom-plugin-desc"
                 type="text"
                 required
-                placeholder="e.g. @autozure/plugin-salesforce or user/custom-nodes"
-                value={customPackageName}
-                onChange={(e) => setCustomPackageName(e.target.value)}
-                className="font-mono text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
+                placeholder="What does this connector do?"
+                value={pluginDescription}
+                onChange={(e) => setPluginDescription(e.target.value)}
+                className="text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
               />
             </div>
+
+            <div className="flex gap-1.5 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setPluginMode('http')}
+                className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  pluginMode === 'http' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                HTTP REST Endpoint
+              </button>
+              <button
+                type="button"
+                onClick={() => setPluginMode('script')}
+                className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  pluginMode === 'script' ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                JavaScript Script
+              </button>
+            </div>
+
+            {pluginMode === 'http' ? (
+              <div className="grid grid-cols-4 gap-2">
+                <div>
+                  <label htmlFor="custom-plugin-method" className="block text-xs font-medium text-zinc-300 mb-1">
+                    Method
+                  </label>
+                  <select
+                    id="custom-plugin-method"
+                    name="custom-plugin-method"
+                    value={pluginMethod}
+                    onChange={(e) => setPluginMethod(e.target.value)}
+                    className="w-full h-9 rounded-xl bg-zinc-900 border border-zinc-800 px-2.5 text-xs font-mono text-zinc-100"
+                  >
+                    <option value="POST">POST</option>
+                    <option value="GET">GET</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                  </select>
+                </div>
+                <div className="col-span-3">
+                  <label htmlFor="custom-plugin-url" className="block text-xs font-medium text-zinc-300 mb-1">
+                    Endpoint URL
+                  </label>
+                  <Input
+                    id="custom-plugin-url"
+                    name="custom-plugin-url"
+                    type="url"
+                    required
+                    placeholder="https://api.example.com/v1/webhook"
+                    value={pluginEndpoint}
+                    onChange={(e) => setPluginEndpoint(e.target.value)}
+                    className="font-mono text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="custom-plugin-code" className="block text-xs font-medium text-zinc-300 mb-1">
+                  Execution Script (`$input`, `$params`, `$credentials`)
+                </label>
+                <Textarea
+                  id="custom-plugin-code"
+                  name="custom-plugin-code"
+                  rows={4}
+                  value={pluginCode}
+                  onChange={(e) => setPluginCode(e.target.value)}
+                  className="font-mono text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
+                />
+              </div>
+            )}
 
             <DialogFooter className="mt-4 gap-2">
               <Button
@@ -442,7 +606,7 @@ export default function PluginsPage() {
                 className="rounded-xl font-bold bg-white hover:bg-zinc-200 text-zinc-950 gap-1.5 border border-white shadow-sm"
               >
                 {isInstalling && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-950" />}
-                Install Connector
+                Register Connector
               </Button>
             </DialogFooter>
           </form>

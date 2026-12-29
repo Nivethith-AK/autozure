@@ -195,6 +195,18 @@ export const workflowApi = {
     apiClient.post<{ executionId: string; jobId: string; status: string }>(`/workflows/${id}/execute`, { data }).then((r) => r.data),
   getVersions: (id: string) => apiClient.get<any[]>(`/workflows/${id}/versions`).then((r) => r.data),
   getNodeDefinitions: () => apiClient.get<NodeDefinitionMeta[]>('/workflows/nodes').then((r) => r.data),
+  createCustomPlugin: (payload: {
+    label: string;
+    category: string;
+    description: string;
+    mode: 'http' | 'script';
+    method?: string;
+    endpointUrl?: string;
+    headersJson?: string;
+    code?: string;
+  }) => apiClient.post<NodeDefinitionMeta>('/workflows/plugins', payload).then((r) => r.data),
+  deleteCustomPlugin: (type: string) =>
+    apiClient.delete(`/workflows/plugins/${encodeURIComponent(type)}`).then((r) => r.data),
   testNode: (
     type: string,
     payload: { parameters?: Record<string, unknown>; inputData?: unknown; credentialId?: string }

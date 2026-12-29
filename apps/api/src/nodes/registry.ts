@@ -1,5 +1,8 @@
+import axios from 'axios';
 import { NodeHandler } from './types';
 import { logger } from '../lib/logger';
+import { memoryStore, StoredCustomPlugin } from '../db/memoryStore';
+import { NodeCategory } from '@autozure/types';
 
 // --- Triggers (11) ---
 import { manualTriggerNode } from './implementations/trigger.manual';
@@ -145,6 +148,75 @@ class NodeRegistry {
   has(type: string): boolean {
     return this.nodes.has(type);
   }
+
+  unregister(type: string): boolean {
+    return this.nodes.delete(type);
+  }
+
+  registerCustomPlugin(plugin: StoredCustomPlugin): NodeHandler {
+    const handler: NodeHandler = {
+      type: plugin.type,
+      category: (plugin.category || 'integrations') as NodeCategory,
+      label: plugin.label,
+      description: plugin.description,
+      icon: plugin.mode === 'http' ? 'Globe' : 'Code2',
+      color: '#ffffff',
+      inputs: [{ name: 'input', label: 'Input' }],
+      outputs: [{ name: 'output', label: 'Output' }],
+      parameters:
+        plugin.mode === 'http'
+          ? [
+              { name: 'urlOverride', label: 'Endpoint URL', type: 'string', default: plugin.endpointUrl || '', placeholder: plugin.endpointUrl },
+              { name: 'payload', label: 'Request Payload (JSON)', type: 'json', default: '{}' },
+            ]
+          : [
+              { name: 'extra', label: 'Additional Params (JSON)', type: 'json', default: '{}' },
+            ],
+      async execute(ctx) {
+        const inputData = Object.values(ctx.inputs).flat()[0] ?? {};
+        if (plugin.mode === 'http') {
+          const targetUrl = String(ctx.parameters.urlOverride || plugin.endpointUrl || '').trim();
+          if (!targetUrl) return { success: false, error: 'Custom connector endpoint URL is required' };
+          let headers: Record<string, string> = {};
+          try {
+            headers = plugin.headersJson ? JSON.parse(plugin.headersJson) : {};
+          } catch {}
+          let body: unknown = inputData;
+          if (ctx.parameters.payload) {
+            try {
+              const parsed = typeof ctx.parameters.payload === 'string' ? JSON.parse(ctx.parameters.payload) : ctx.parameters.payload;
+              if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) body = parsed;
+            } catch {}
+          }
+          await ctx.logger.info(`Custom Connector HTTP ${plugin.method || 'POST'} ${targetUrl}`);
+          const resp = await axios({
+            method: (plugin.method || 'POST') as any,
+            url: targetUrl,
+            headers,
+            data: (plugin.method || 'POST').toUpperCase() === 'GET' ? undefined : body,
+            timeout: 15000,
+            validateStatus: () => true,
+            signal: ctx.signal,
+          });
+          return {
+            success: resp.status >= 200 && resp.status < 300,
+            data: { statusCode: resp.status, body: resp.data },
+            error: resp.status >= 400 ? `HTTP ${resp.status}: ${resp.statusText}` : undefined,
+          };
+        }
+
+        const source = plugin.code || 'return { ...($input), _customPlugin: true };';
+        const fn = new Function('$input', '$params', '$credentials', `"use strict"; ${source}`);
+        const out = await Promise.resolve(fn(inputData, ctx.parameters, ctx.credentials));
+        if (typeof out !== 'object' || out === null) {
+          return { success: false, error: 'Custom plugin script must return an object' };
+        }
+        return { success: true, data: out as Record<string, unknown> };
+      },
+    };
+    this.register(handler);
+    return handler;
+  }
 }
 
 export const nodeRegistry = new NodeRegistry();
@@ -273,6 +345,11 @@ const builtInNodes: NodeHandler[] = [
 
 for (const node of builtInNodes) {
   nodeRegistry.register(node);
+}
+
+// Re-hydrate persisted custom plugins cleanly
+for (const custom of memoryStore.customPlugins.values()) {
+  nodeRegistry.registerCustomPlugin(custom);
 }
 
 logger.info(`Node registry initialized with ${nodeRegistry.getAll().length} production connectors & nodes`);

@@ -7,6 +7,7 @@ import { mathNode } from './util.math';
 import { stripeNode } from './connector.stripe';
 import { cryptoNode } from './util.crypto';
 import { loopNode } from './logic.loop';
+import { nodeRegistry } from '../registry';
 import { ExecutionContext } from '../types';
 
 function createMockContext(parameters: Record<string, unknown>, inputs: Record<string, unknown[]>): ExecutionContext {
@@ -149,6 +150,28 @@ describe('Built-in Node Implementations', () => {
       expect(res.success).toBe(true);
       expect(res.data?.simulated).toBe(true);
       expect((res.data?.result as any)?.amount).toBe(5000);
+    });
+  });
+
+  describe('Custom Plugin Registry', () => {
+    it('registers, executes, and unregisters a custom script connector', async () => {
+      const handler = nodeRegistry.registerCustomPlugin({
+        type: 'custom.unit-test-calc',
+        label: 'Unit Test Multiplier',
+        category: 'utils',
+        description: 'Multiplies input count by 3',
+        mode: 'script',
+        code: 'return { tripled: Number($input.count || 0) * 3 };',
+        createdAt: new Date(),
+      });
+
+      expect(nodeRegistry.has('custom.unit-test-calc')).toBe(true);
+      const res = await handler.execute(createMockContext({}, { prev: [{ count: 7 }] }));
+      expect(res.success).toBe(true);
+      expect(res.data?.tripled).toBe(21);
+
+      expect(nodeRegistry.unregister('custom.unit-test-calc')).toBe(true);
+      expect(nodeRegistry.has('custom.unit-test-calc')).toBe(false);
     });
   });
 });

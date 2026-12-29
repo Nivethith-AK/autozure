@@ -32,6 +32,19 @@ export interface StoredTrigger {
   updatedAt: Date;
 }
 
+export interface StoredCustomPlugin {
+  type: string;
+  label: string;
+  category: string;
+  description: string;
+  mode: 'http' | 'script';
+  method?: string;
+  endpointUrl?: string;
+  headersJson?: string;
+  code?: string;
+  createdAt: Date;
+}
+
 const STORE_FILE = path.resolve(process.cwd(), 'data', 'autozure-store.json');
 
 class MemoryStore {
@@ -42,6 +55,7 @@ class MemoryStore {
   workflows: Map<string, Workflow & { active: boolean }> = new Map();
   workflowVersions: Map<string, any[]> = new Map(); // workflowId -> versions
   triggers: Map<string, StoredTrigger> = new Map(); // triggerId -> trigger
+  customPlugins: Map<string, StoredCustomPlugin> = new Map(); // pluginType -> custom plugin
   executions: Map<string, Execution> = new Map();
   nodeResults: Map<string, NodeExecutionResult[]> = new Map(); // executionId -> results
   logs: Map<string, ExecutionLog[]> = new Map(); // executionId -> logs
@@ -69,6 +83,7 @@ class MemoryStore {
           workflows: Array.from(this.workflows.entries()),
           workflowVersions: Array.from(this.workflowVersions.entries()),
           triggers: Array.from(this.triggers.entries()),
+          customPlugins: Array.from(this.customPlugins.entries()),
           credentials: Array.from(this.credentials.entries()),
           executions: Array.from(this.executions.entries()).slice(-100),
           nodeResults: Array.from(this.nodeResults.entries()).slice(-100),
@@ -100,6 +115,7 @@ class MemoryStore {
       if (Array.isArray(raw.workflows)) raw.workflows.forEach(([k, v]: [string, any]) => this.workflows.set(k, reviveDates(v)));
       if (Array.isArray(raw.workflowVersions)) raw.workflowVersions.forEach(([k, v]: [string, any]) => this.workflowVersions.set(k, v));
       if (Array.isArray(raw.triggers)) raw.triggers.forEach(([k, v]: [string, any]) => this.triggers.set(k, reviveDates(v)));
+      if (Array.isArray(raw.customPlugins)) raw.customPlugins.forEach(([k, v]: [string, any]) => this.customPlugins.set(k, reviveDates(v)));
       if (Array.isArray(raw.credentials)) raw.credentials.forEach(([k, v]: [string, any]) => this.credentials.set(k, reviveDates(v)));
       if (Array.isArray(raw.executions)) raw.executions.forEach(([k, v]: [string, any]) => this.executions.set(k, reviveDates(v)));
       if (Array.isArray(raw.nodeResults)) raw.nodeResults.forEach(([k, v]: [string, any]) => this.nodeResults.set(k, v));

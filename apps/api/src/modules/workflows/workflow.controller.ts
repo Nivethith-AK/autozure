@@ -1,9 +1,9 @@
 import { Response } from 'express';
 import asyncHandler from 'express-async-handler';
 import { workflowService } from './workflow.service';
-import { createWorkflowSchema, updateWorkflowSchema, executeWorkflowSchema, testNodeSchema } from './workflow.schema';
+import { createWorkflowSchema, updateWorkflowSchema, executeWorkflowSchema, testNodeSchema, createCustomPluginSchema } from './workflow.schema';
 import { AuthRequest } from '../../middleware/auth.middleware';
-import { NotFoundError, UnauthorizedError } from '../../middleware/error.middleware';
+import { NotFoundError, UnauthorizedError, ValidationError } from '../../middleware/error.middleware';
 import { executionQueue } from '../../workers/queue';
 import { isRedisConnected } from '../../lib/redis';
 import { workflowExecutor } from '../../engine/executor';
@@ -11,6 +11,7 @@ import { resolveNodeParameters } from '../../engine/template';
 import { nodeRegistry } from '../../nodes/registry';
 import { credentialService } from '../credentials/credential.service';
 import { workspaceService } from '../workspaces/workspace.service';
+import { memoryStore } from '../../db/memoryStore';
 
 function getWorkspaceId(req: AuthRequest): string {
   const id = req.headers['x-workspace-id'] as string || req.query.workspaceId as string;
@@ -105,6 +106,66 @@ export const getWorkflowVersions = asyncHandler(async (req: AuthRequest, res: Re
 export const getNodeDefinitions = asyncHandler(async (_req: AuthRequest, res: Response) => {
   const nodes = workflowService.getNodeDefinitions();
   res.json(nodes);
+});
+
+export const registerCustomPlugin = asyncHandler(async (req: AuthRequest, res: Response) => {
+  if (!req.user) throw new UnauthorizedError();
+  const workspaceId = getWorkspaceId(req);
+  await workspaceService.assertRole(workspaceId, req.user.sub, ['owner', 'admin', 'editor']);
+
+  const { body } = createCustomPluginSchema.parse({ body: req.body });
+  if (body.mode === 'http' && !body.endpointUrl?.trim()) {
+    throw new ValidationError('Endpoint URL is required for HTTP custom connectors');
+  }
+
+  const slug = body.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'plugin';
+  const type = `custom.${slug}-${Date.now().toString(36).slice(-4)}`;
+
+  const plugin = {
+    type,
+    label: body.label.trim(),
+    category: body.category,
+    description: body.description.trim(),
+    mode: body.mode,
+    method: body.method,
+    endpointUrl: body.endpointUrl?.trim(),
+    headersJson: body.headersJson,
+    code: body.code,
+    createdAt: new Date(),
+  };
+
+  memoryStore.customPlugins.set(type, plugin);
+  memoryStore.schedulePersist();
+  const registered = nodeRegistry.registerCustomPlugin(plugin);
+
+  res.status(201).json({
+    type: registered.type,
+    category: registered.category,
+    label: registered.label,
+    description: registered.description,
+    icon: registered.icon,
+    color: registered.color,
+    inputs: registered.inputs,
+    outputs: registered.outputs,
+    credentials: registered.credentials || [],
+    parameters: registered.parameters,
+  });
+});
+
+export const deleteCustomPlugin = asyncHandler(async (req: AuthRequest, res: Response) => {
+  if (!req.user) throw new UnauthorizedError();
+  const workspaceId = getWorkspaceId(req);
+  await workspaceService.assertRole(workspaceId, req.user.sub, ['owner', 'admin']);
+
+  const type = req.params.type;
+  if (!type.startsWith('custom.')) {
+    throw new ValidationError('Only custom connectors can be uninstalled');
+  }
+
+  memoryStore.customPlugins.delete(type);
+  memoryStore.schedulePersist();
+  nodeRegistry.unregister(type);
+  res.status(204).send();
 });
 
 export const testNodeStep = asyncHandler(async (req: AuthRequest, res: Response) => {

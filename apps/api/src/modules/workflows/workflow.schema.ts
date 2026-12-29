@@ -74,3 +74,16 @@ export const testNodeSchema = z.object({
     credentialId: z.string().optional(),
   }),
 });
+
+export const createCustomPluginSchema = z.object({
+  body: z.object({
+    label: z.string().min(2).max(100),
+    category: z.string().min(2).max(40).default('integrations'),
+    description: z.string().min(2).max(500),
+    mode: z.enum(['http', 'script']).default('http'),
+    method: z.string().optional().default('POST'),
+    endpointUrl: z.string().optional(),
+    headersJson: z.string().optional(),
+    code: z.string().optional(),
+  }),
+});

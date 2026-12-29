@@ -3,6 +3,7 @@ import { authenticate } from '../../middleware/auth.middleware';
 import {
   createWorkflow, getWorkflows, getWorkflow, updateWorkflow,
   deleteWorkflow, executeWorkflow, getWorkflowVersions, getNodeDefinitions, testNodeStep,
+  registerCustomPlugin, deleteCustomPlugin,
 } from './workflow.controller';
 
 export const workflowRouter = Router();
@@ -11,6 +12,8 @@ export const workflowRouter = Router();
 workflowRouter.get('/nodes', getNodeDefinitions);
 
 workflowRouter.use(authenticate);
+workflowRouter.post('/plugins', registerCustomPlugin);
+workflowRouter.delete('/plugins/:type', deleteCustomPlugin);
 workflowRouter.post('/nodes/:type/test', testNodeStep);
 workflowRouter.post('/', createWorkflow);
 workflowRouter.get('/', getWorkflows);
