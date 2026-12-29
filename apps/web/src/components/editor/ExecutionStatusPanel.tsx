@@ -47,10 +47,10 @@ export function ExecutionStatusPanel() {
 
   const logContainerRef = useRef<HTMLDivElement>(null);
 
-  // Poll execution status and logs while running
+  // Poll execution status and logs while pending or running
   useEffect(() => {
     if (!activeExecution?.id) return;
-    if (activeExecution.status !== 'running' && !isExecuting) return;
+    if (!['running', 'pending'].includes(activeExecution.status) && !isExecuting) return;
 
     const interval = setInterval(async () => {
       try {
@@ -351,6 +351,8 @@ export function ExecutionStatusPanel() {
                   <div className="relative">
                     <Search className="absolute left-2.5 top-1.5 h-3 w-3 text-zinc-500" />
                     <input
+                      id="filter-execution-logs"
+                      name="filter-execution-logs"
                       type="text"
                       placeholder="Filter logs..."
                       value={searchFilter}
@@ -459,12 +461,18 @@ export function ExecutionStatusPanel() {
 
                             <div className="flex items-center gap-3">
                               <span className="text-[11px] font-semibold text-zinc-300 font-mono">
-                                {nr.durationMs !== undefined ? `${nr.durationMs}ms` : 'pending'}
+                                {nr.status === 'skipped'
+                                  ? 'skipped'
+                                  : nr.durationMs !== undefined
+                                  ? `${nr.durationMs}ms`
+                                  : 'pending'}
                               </span>
                               <span
                                 className={`text-[9px] uppercase px-2 py-0.5 rounded font-bold border ${
                                   nr.status === 'success'
                                     ? 'bg-white text-zinc-950 border-white'
+                                    : nr.status === 'skipped'
+                                    ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
                                     : nr.status === 'failed'
                                     ? 'bg-zinc-800 text-zinc-300 border-zinc-700'
                                     : 'bg-zinc-800 text-zinc-200 border-zinc-700'
@@ -482,11 +490,13 @@ export function ExecutionStatusPanel() {
                               className={`h-full rounded-full transition-all duration-500 ${
                                 nr.status === 'success'
                                   ? 'bg-white'
+                                  : nr.status === 'skipped'
+                                  ? 'bg-zinc-700'
                                   : nr.status === 'failed'
                                   ? 'bg-zinc-500'
                                   : 'bg-zinc-400'
                               }`}
-                              style={{ width: `${widthPercent}%` }}
+                              style={{ width: `${nr.status === 'skipped' ? 4 : widthPercent}%` }}
                             />
                           </div>
 

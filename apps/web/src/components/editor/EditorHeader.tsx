@@ -22,6 +22,7 @@ import {
   History,
   Send,
   PlusCircle,
+  Braces,
 } from 'lucide-react';
 import { useWorkflowStore } from '@/store/workflowStore';
 import { workflowApi, triggerApi } from '@/lib/api';
@@ -29,6 +30,7 @@ import { WorkflowTrigger } from '@autozure/types';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
   DialogContent,
@@ -71,6 +73,10 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [versions, setVersions] = useState<any[]>([]);
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
+
+  const [isRunPayloadOpen, setIsRunPayloadOpen] = useState(false);
+  const [customPayloadJson, setCustomPayloadJson] = useState('{\n  "source": "manual-test",\n  "tier": "enterprise"\n}');
+  const [customPayloadError, setCustomPayloadError] = useState<string | null>(null);
 
   const activeWebhookTrigger = triggers.find((t) => t.type === 'webhook' && t.active) || triggers.find((t) => t.type === 'webhook');
   const scheduleTriggers = triggers.filter((t) => t.type === 'schedule');
@@ -229,7 +235,7 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
     }
   };
 
-  const handleExecute = async () => {
+  const handleExecute = async (customData?: Record<string, unknown>) => {
     if (!workflow || isExecuting) return;
     setIsExecuting(true);
     try {
@@ -245,7 +251,7 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
         timestamp: new Date(),
       });
 
-      const res = await workflowApi.execute(workflow.id);
+      const res = await workflowApi.execute(workflow.id, customData);
       setActiveExecution({
         id: res.executionId,
         workflowId: workflow.id,
@@ -272,6 +278,20 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
       });
       setIsExecuting(false);
     }
+  };
+
+  const handleRunWithCustomPayload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomPayloadError(null);
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(customPayloadJson);
+    } catch {
+      setCustomPayloadError('Please enter valid JSON before running.');
+      return;
+    }
+    setIsRunPayloadOpen(false);
+    await handleExecute(parsed);
   };
 
   const handleExportJson = () => {
@@ -475,9 +495,25 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
             <span>Save</span>
           </Button>
 
+          {/* Run with Custom Payload CTA */}
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => {
+              setCustomPayloadError(null);
+              setIsRunPayloadOpen(true);
+            }}
+            disabled={isExecuting}
+            className="rounded-xl border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white"
+            title="Run Workflow with Custom Trigger JSON"
+            aria-label="Run with Custom JSON"
+          >
+            <Braces className="h-3.5 w-3.5" />
+          </Button>
+
           {/* Execute / Run Workflow CTA */}
           <Button
-            onClick={handleExecute}
+            onClick={() => handleExecute()}
             disabled={isExecuting}
             className="rounded-xl font-bold gap-2 bg-white hover:bg-zinc-200 text-zinc-950 border border-white shadow-md active:bg-zinc-300"
           >
@@ -765,6 +801,49 @@ export function EditorHeader({ onToggleLibrary, isLibraryOpen }: EditorHeaderPro
               Close
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Run With Custom Trigger JSON Dialog */}
+      <Dialog open={isRunPayloadOpen} onOpenChange={setIsRunPayloadOpen}>
+        <DialogContent className="max-w-md bg-zinc-950 border-zinc-800 text-zinc-100 rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+              <Braces className="h-4 w-4" />
+              Run Workflow with Custom Payload
+            </DialogTitle>
+            <DialogDescription className="text-xs text-zinc-400">
+              Inject custom JSON trigger data accessible via {'{{$trigger.*}}'} and {'{{input.*}}'} across your DAG.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleRunWithCustomPayload} className="space-y-3 mt-1">
+            <div>
+              <label htmlFor="custom-run-payload" className="block text-[11px] font-mono uppercase text-zinc-400 mb-1">
+                Trigger Input JSON
+              </label>
+              <Textarea
+                id="custom-run-payload"
+                name="custom-run-payload"
+                rows={6}
+                value={customPayloadJson}
+                onChange={(e) => setCustomPayloadJson(e.target.value)}
+                className="font-mono text-xs bg-zinc-900 border-zinc-800 text-zinc-100"
+              />
+            </div>
+            {customPayloadError && (
+              <p className="text-xs text-zinc-300 font-mono">{customPayloadError}</p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="secondary" onClick={() => setIsRunPayloadOpen(false)} className="rounded-xl text-xs">
+                Cancel
+              </Button>
+              <Button type="submit" disabled={isExecuting} className="rounded-xl bg-white text-zinc-950 font-bold text-xs gap-1.5">
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Execute Pipeline
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>
